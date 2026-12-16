@@ -22,8 +22,7 @@ namespace Sanity.Symptoms;
 // giant sapsucker, puma), else its own sound every few seconds as it moves (no human steps for a monster). It moves in
 // bursts like a creature: 7-14 steps then a pause; at least 5 once it starts (no 2-3 step fragments); never sprinting
 // more than 5-8 steps in a row (a long sprint unseen in any direction doesn't ring true).
-// At Disturbed or lower it may also arm the locked door or the vanishing item (if they aren't already), so they get
-// their chance while it's around. Never seen: in clear view within 30 m it freezes and goes silent; seen for over a
+// Never seen: in clear view within 30 m it freezes and goes silent; seen for over a
 // second within 15 m, it relocates the next moment you're not looking. It holds the phantom-sound slot for the
 // episode, so there are never two sources of phantom footsteps at once. Ends if you die, leave, go into the ship or
 // change area, or a teammate comes within 8 m (company scares it off). Cooldown 2 minutes after an episode.
@@ -46,7 +45,6 @@ internal sealed class PresenceSymptom : Symptom
     private const float FlickerGap = 25f;
     private const int MaxFlickers = 2;
     private const float TurnAngle = 50f;
-    private const float ArmChance = 0.5f;
     private const float PersonChance = 0.4f;
     private const int MinBurstSteps = 5;
     private const float VoiceLoudness = 1.4f;        // its voice is louder still than other phantoms (it must be heard)
@@ -236,7 +234,11 @@ internal sealed class PresenceSymptom : Symptom
             {
                 maskSteps = own;
                 maskStepClips = ownClips;
-                feetTemplate = own.Source(maskExample) ?? maskExample.creatureSFX;
+                feetTemplate = own.Source(maskExample);
+                if (feetTemplate == null)
+                {
+                    feetTemplate = maskExample.creatureSFX;
+                }
             }
             else
             {
@@ -250,7 +252,11 @@ internal sealed class PresenceSymptom : Symptom
                         maskCueClips = optionClips;
                     }
                 }
-                feetTemplate = maskCue != null ? maskCue.Source(maskExample) ?? maskExample.creatureVoice : maskExample.creatureVoice;
+                feetTemplate = maskCue != null ? maskCue.Source(maskExample) : null;
+                if (feetTemplate == null)
+                {
+                    feetTemplate = maskExample.creatureVoice;
+                }
             }
         }
 
@@ -278,10 +284,8 @@ internal sealed class PresenceSymptom : Symptom
         feet = PhantomAudio.CreateSource("Sanity.Presence", feetTemplate, position);
         LastSource = position;
 
-        // It brings the situational ones with it: arm the door (inside) or the item, if they're free.
-        string armed = TryArmCompanion(player, tier);
         Telemetry.Event("PRESENCE", Vector3.Distance(player.transform.position, position), Invariant(
-            $"{MaskName} ({(maskSteps != null ? "its footsteps" : maskCue != null ? "its " + maskCue.Name + " as it moves" : "footsteps")}) {Vector3.Distance(player.transform.position, position):F0}m {PhantomPlacement.Side(player, position)} {phase} for {endsAt - startedAt:F0}s{armed}"));
+            $"{MaskName} ({(maskSteps != null ? "its footsteps" : maskCue != null ? "its " + maskCue.Name + " as it moves" : "footsteps")}) {Vector3.Distance(player.transform.position, position):F0}m {PhantomPlacement.Side(player, position)} {phase} for {endsAt - startedAt:F0}s"));
         return true;
     }
 
@@ -691,16 +695,24 @@ internal sealed class PresenceSymptom : Symptom
         AudioClip[]? maskClips = idle && idleClips != null ? idleClips : PresenceSymptom.maskClips;
         if (mask != null && maskVoice != null && maskClips != null && maskClips.Length > 0 && maskExample != null)
         {
-            AudioClip clip = maskClips[Random.Range(0, maskClips.Length)];
+            int clipIndex = Random.Range(0, maskClips.Length);
+            AudioClip clip = maskClips[clipIndex];
             if (clip != null)
             {
-                AudioSource? template = maskVoice.Source(maskExample) ?? maskExample.creatureVoice;
+                AudioSource? template = maskVoice.Source(maskExample);
+                if (template == null)
+                {
+                    template = maskExample.creatureVoice;
+                }
                 AudioSource voice = PhantomAudio.CreateSource("Sanity.PresenceVoice", template, position + Vector3.up * 0.8f, extra: VoiceLoudness);
                 int count = maskVoice.Rhythmic ? Random.Range(maskVoice.MinCount, maskVoice.MaxCount + 1) : 1;
                 if (count <= 1 || !PhantomAudio.Run(Burst(voice, maskVoice, maskClips, count)))
                 {
-                    voice.pitch = Random.Range(maskVoice.MinPitch, maskVoice.MaxPitch);
-                    voice.PlayOneShot(clip, Random.Range(maskVoice.MinVolume, maskVoice.MaxVolume));
+                    float pitch = Random.Range(maskVoice.MinPitch, maskVoice.MaxPitch);
+                    float vol = Random.Range(maskVoice.MinVolume, maskVoice.MaxVolume);
+                    voice.pitch = pitch;
+                    voice.PlayOneShot(clip, vol);
+                    SpectatorSync.SendMonsterSound(maskVoice, clipIndex, voice.transform.position, pitch, vol, VoiceLoudness);
                     Object.Destroy(voice.gameObject, clip.length + 0.5f);
                 }
                 Note(Invariant($"its voice: {mask.Name} {maskVoice.Name}{(count > 1 ? Invariant($" x{count}") : "")}"));
@@ -727,11 +739,15 @@ internal sealed class PresenceSymptom : Symptom
             float tail = 0f;
             for (int i = 0; i < count && voice != null; i++)
             {
-                AudioClip clip = clips[Random.Range(0, clips.Length)];
+                int clipIndex = Random.Range(0, clips.Length);
+                AudioClip clip = clips[clipIndex];
                 if (clip != null)
                 {
-                    voice.pitch = Random.Range(sound.MinPitch, sound.MaxPitch);
-                    voice.PlayOneShot(clip, Random.Range(sound.MinVolume, sound.MaxVolume));
+                    float pitch = Random.Range(sound.MinPitch, sound.MaxPitch);
+                    float vol = Random.Range(sound.MinVolume, sound.MaxVolume);
+                    voice.pitch = pitch;
+                    voice.PlayOneShot(clip, vol);
+                    SpectatorSync.SendMonsterSound(sound, clipIndex, voice.transform.position, pitch, vol, VoiceLoudness);
                     tail = clip.length / Mathf.Max(0.1f, voice.pitch);
                 }
                 float gap = Random.Range(sound.MinGap, sound.MaxGap) + (sound.GapAfterClip ? tail : 0f);
@@ -784,6 +800,18 @@ internal sealed class PresenceSymptom : Symptom
         for (int i = 0; i < 6 && count > 0; i++)
         {
             int pick = Random.Range(0, 5);
+            string tag = pick switch
+            {
+                0 => "lights",
+                1 => "dread",
+                2 => "hits",
+                3 => "voice",
+                _ => "last step",
+            };
+            if (done.Contains(tag))
+            {
+                continue;
+            }
             string result = pick switch
             {
                 0 => PlayIf(() => FlickerSymptom.FlickNow(player, SanityTier.Breaking), "lights"),
@@ -792,7 +820,7 @@ internal sealed class PresenceSymptom : Symptom
                 3 => SpeakNow(player),
                 _ => LastSteps(player),
             };
-            if (result.Length > 0 && !done.Contains(result))
+            if (result.Length > 0)
             {
                 done += (done.Length > 0 ? "+" : "") + result;
                 count--;
@@ -856,22 +884,6 @@ internal sealed class PresenceSymptom : Symptom
         return card != null && card.Enabled && card.CantPlayReason(player).Length == 0 && card.TryPlay(player, SanityTier.Breaking);
     }
 
-    private static string TryArmCompanion(PlayerControllerB player, SanityTier tier)
-    {
-        if (tier < SanityTier.Disturbed || Random.value >= ArmChance)
-        {
-            return "";
-        }
-        string key = player.isInsideFactory && Random.value < 0.5f ? "FakeLockedDoor" : "VanishingItem";
-        Symptom? card = SanityDirector.Find(key);
-        if (card is ArmedSymptom armed && armed.Enabled && armed.CantPlayReason(player).Length == 0 && armed.TryPlay(player, tier))
-        {
-            Telemetry.Event("SYMPTOM_ARMED", (int)tier, $"{card.Name} (by the presence): waits for {armed.Waits}");
-            return ", armed " + key;
-        }
-        return "";
-    }
-
     // ---- Where ----
 
     private static float BandFor(SanityTier tier, out float max)
@@ -921,11 +933,11 @@ internal sealed class PresenceSymptom : Symptom
     // In your view (with a margin) and in clear sight within 30 m.
     private static bool Seen(PlayerControllerB player, float distance, Vector3? at = null)
     {
-        Vector3 spot = (at ?? position) + Vector3.up * 1.2f;
-        if (distance > SeenRange)
+        if (player.gameplayCamera == null || distance > SeenRange)
         {
             return false;
         }
+        Vector3 spot = (at ?? position) + Vector3.up * 1.2f;
         Vector3 view = player.gameplayCamera.WorldToViewportPoint(spot);
         if (view.z <= 0f || view.x < -0.05f || view.x > 1.05f || view.y < -0.05f || view.y > 1.05f)
         {

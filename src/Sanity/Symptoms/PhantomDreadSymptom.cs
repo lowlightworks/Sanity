@@ -11,9 +11,9 @@ internal sealed class PhantomDreadSymptom : PhantomFearSymptom
 
     internal override SanityTier MinTier => SanityTier.Breaking;
 
-    internal override float BaseWeight => 0.5f;
+    internal override float BaseWeight => 0.35f;
 
-    internal override float RecoverySeconds => 300f;
+    internal override float RecoverySeconds => 420f;
 
     protected override float Peak => 0.9f;
 

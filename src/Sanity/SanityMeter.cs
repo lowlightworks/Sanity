@@ -125,6 +125,9 @@ internal static class SanityMeter
     internal static bool DoorsClosed;
     internal static float DayFraction;
     internal static float Fear;
+    internal static string Place => Inside ? "inside" : InShip ? "ship" : "outside";
+    internal static float CurrentInsideTripSeconds { get; private set; }
+    internal static float LastCompletedInsideTripSeconds { get; private set; }
     internal static float NearestTeammateDistance = -1f;   // flat distance to the nearest living teammate, -1 = none
     internal static float NearestTeammateHeight;           // how far above (+) or below (-) you they are
     internal static float TimeInside => spiralSeconds;   // the spiral's clock: time inside, fading after you leave
@@ -140,6 +143,7 @@ internal static class SanityMeter
     private static float spiralAtExit;           // the spiral when you last stepped out
     private static float secondsOutsideFacility;
     private static float secondsInShip;
+    private static bool trackingInsideTrip;
     private static CauseOfDeath pendingDamageCause = CauseOfDeath.Unknown;
     private static int lastHealth = -1;
     private static bool[] wasDead = System.Array.Empty<bool>();
@@ -161,6 +165,11 @@ internal static class SanityMeter
         // Not on a moon (in orbit, or the day hasn't started): sit at full, calculate nothing.
         if (startOfRound.inShipPhase || !timeOfDay.currentDayTimeStarted)
         {
+            if (trackingInsideTrip && CurrentInsideTripSeconds > 0f)
+            {
+                LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
+                DayStats.NoteInsideTrip(CurrentInsideTripSeconds);
+            }
             OnMoon = false;
             PowerOff = false;
             powerCutSeenAt = -1f;
@@ -259,15 +268,38 @@ internal static class SanityMeter
 
         Tier = UpdateTier(Tier, Value);
 
-        // Dead: freeze where it was.
+        // Dead: freeze where it was (and close any open inside trip for stats).
         if (player.isPlayerDead)
         {
+            if (trackingInsideTrip)
+            {
+                LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
+                DayStats.NoteInsideTrip(CurrentInsideTripSeconds);
+                CurrentInsideTripSeconds = 0f;
+                trackingInsideTrip = false;
+            }
             Rate = 0f;
             return;
         }
 
         Inside = player.isInsideFactory;
         InShip = player.isInHangarShipRoom;
+        if (Inside)
+        {
+            if (!trackingInsideTrip)
+            {
+                LastCompletedInsideTripSeconds = 0f;
+            }
+            trackingInsideTrip = true;
+            CurrentInsideTripSeconds += Time.deltaTime;
+        }
+        else if (trackingInsideTrip)
+        {
+            LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
+            DayStats.NoteInsideTrip(CurrentInsideTripSeconds);
+            CurrentInsideTripSeconds = 0f;
+            trackingInsideTrip = false;
+        }
         NearTeammate = CheckNearTeammate(player, startOfRound.allPlayerScripts, NearTeammate);
         DoorsClosed = startOfRound.hangarDoorsClosed;
         Fear = startOfRound.fearLevel;
@@ -586,6 +618,9 @@ internal static class SanityMeter
         spiralAtExit = 0f;
         secondsOutsideFacility = 0f;
         secondsInShip = 0f;
+        CurrentInsideTripSeconds = 0f;
+        LastCompletedInsideTripSeconds = 0f;
+        trackingInsideTrip = false;
         NearTeammate = false;
         NearestTeammateDistance = -1f;
         NearestTeammateHeight = 0f;
@@ -628,6 +663,7 @@ internal static class SanityMeter
         {
             int damage = lastHealth - health;
             SecondsSinceDamage = 0f;
+            Symptoms.PhantomSoundSymptom.NoteDanger();
             float amount = Mathf.Min(damage * DamageToSanity, DamageMaxDrop);
             if (cause == CauseOfDeath.Gravity)
             {
@@ -676,6 +712,7 @@ internal static class SanityMeter
                 }
                 else if (distance <= TeammateDeathRadius)
                 {
+                    Symptoms.PhantomSoundSymptom.NoteDanger();
                     float lost = Drop(TeammateDeathDrop);
                     Telemetry.Event("TEAMMATE_DIED_NEARBY", distance, who + Invariant($" sanity -{lost:F1}"));
                 }

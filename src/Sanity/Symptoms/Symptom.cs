@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using BepInEx.Configuration;
 using GameNetcodeStuff;
 using UnityEngine;
@@ -38,8 +37,9 @@ internal abstract class Symptom
     // for you to slow down instead of being skipped (SprintHold).
     internal virtual bool HoldsForSprint => false;
 
-    // Not used (always empty): follow-ups are defined as chains in DirectorLayers (Chains).
-    internal virtual IReadOnlyList<Symptom> FollowUps => System.Array.Empty<Symptom>();
+    // True for moment-based scares (OpportunitySymptom): skipped by the director's ambient lottery, they watch for
+    // their own discrete player moment and claim a turn through the director's shared pacing clock.
+    internal virtual bool IsOpportunity => false;
 
     // Why this symptom can't play right now, for this player. "" means it can.
     // Otherwise a short reason that starts with its kind, e.g. "fear: 0.15 (needs below 0.1)" or "not inside".

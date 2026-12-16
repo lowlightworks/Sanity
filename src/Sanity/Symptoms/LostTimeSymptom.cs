@@ -5,29 +5,28 @@ using static System.FormattableString;
 namespace Sanity.Symptoms;
 
 // Lost time: you step out of the facility and it's night.
-// When: at most once a day, on days a daily roll allows (DailyChance, rolled by each player's own game). It fires on
-// the way out of the facility, once both of these are true:
-//   - enough real time has passed since landing: MinMinutesAfterLanding on a normal-length day, longer in proportion
-//     on longer days (DayLength), so it's never early in the day on the clock either;
-//   - this visit inside lasted at least MinInsideSeconds without a break. The visit can start before the first rule is
-//     met (in at 3 minutes, out after 6: it fires).
-// Armed by the director (Uneasy or lower) no earlier than MinInsideSeconds before it could fire, then it waits for the
-// day. It fires as you go through the exit (a hook on the game's entrance teleport), so the fake time is already there
-// the moment you're outside; it never switches to night in front of you. If anything holds it back at that exit (tier,
-// another symptom under 5 s ago, a short visit), that exit is let go and it waits for the next one.
+// Opportunity symptom: primes silently on the first frame of the day without occupying any lottery roll. It fires on
+// the way out of the facility (at most once a day, with OpportunityChance), once both of these are true:
+//   - enough real time has passed since landing: MinMinutesAfterLanding on a normal-length day, scaling in proportion
+//     with day length up to a MaxMinutesAfterLanding real-time ceiling on long days, so it's reachable even with slow clocks;
+//   - this visit inside lasted at least MinInsideSeconds without a break (3 real minutes normally and on long days,
+//     scaling down to a 2-minute floor on shorter modded days). The visit can start before the first rule is met.
+// It fires as you go through the exit (a hook on the game's entrance teleport), so the fake time is already there
+// the moment you're outside; it never switches to night in front of you.
 // What you see: the clock shows a time between EarliestShownHour and LatestShownHour (always before the game's own
 // "ship leaving soon" warning), with the matching day icon; the sky and light (the game's sun animation) match it; and
 // the game's own time-of-day music cue plays, as it does when you step out into a new part of the day. After
 // FakeSeconds, the clock and sky slide back to the real time over SlideSeconds. The shown time runs on at the game's
 // own pace, so mods that change the day's speed still work.
-// The ship leaving early (a vote) or the midnight warning: it isn't armed, an armed one is dropped, and one that's
-// showing ends at once, so the clock never contradicts the game's "return by" message.
+// The ship leaving early (a vote) or the midnight warning: it can't fire, and one that's showing ends at once, so the
+// clock never contradicts the game's "return by" message.
 // Going back inside, dying or leaving also end it at once. Nothing is sent: only your clock, sky and music lie.
-internal sealed class LostTimeSymptom : ArmedSymptom
+internal sealed class LostTimeSymptom : OpportunitySymptom
 {
-    private const float DailyChance = 0.8f;              // share of days it's allowed at all, per player
     private const float MinMinutesAfterLanding = 6f;     // real minutes on a normal-length day; scaled by day length
-    internal const float MinInsideSeconds = 180f;        // one continuous visit inside
+    private const float MaxMinutesAfterLanding = 10f;    // real-time ceiling so long/slow-clock days can still trigger it
+    private const float BaseInsideSeconds = 180f;        // 3 real minutes on normal and long days
+    private const float MinShortDayInsideSeconds = 120f; // 2-minute floor on shorter modded days
     private const float EarliestShownHour = 20f;         // 8 PM: clearly evening
     private const float LatestShownHour = 22f;           // 10 PM: before the game's own warning at about 10:12 PM
     private const float LeastLieHours = 1f;
@@ -38,15 +37,11 @@ internal sealed class LostTimeSymptom : ArmedSymptom
 
     private static LostTimeSymptom? instance;
 
-    private static bool rolledToday;
+    private static bool dayStarted;
     private static float landedAt;
-    private static bool allowedToday;
     private static bool usedToday;
     private static bool wasInside;
-    private static float insideSince;
     private static int exitHandledFrame = -10;
-    private static bool exiting;
-    private static float exitVisitSeconds;
     private static bool lying;
     private static float lieStarted;
     private static float lieOffset;
@@ -67,23 +62,27 @@ internal sealed class LostTimeSymptom : ArmedSymptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    // High, so it's armed soon once it's possible on an allowed day (it plays at most once a day anyway).
-    internal override float BaseWeight => 3f;
+    internal override float OpportunityChance => 0.80f;
+
+    internal override bool UsesPacingRoll => false;
+
+    internal override float MinGapSeconds => 5f;
 
     internal override float RecoverySeconds => 600f;
-
-    // Waits all day for its exit (the day ending drops it).
-    protected override float ExpireSeconds => 1e9f;
-
-    // It can wait all day, so it has a slot of its own and never keeps the flicker, the door or the item from arming.
-    protected override bool CountsTowardCap => false;
 
     internal override string Waits => Invariant($"you leaving the facility after {MinInsideSeconds / 60f:0.#} min inside");
 
     protected override bool Showing => lying;
 
-    // Real seconds after landing before it can fire today.
-    private static float EarliestSeconds => MinMinutesAfterLanding * 60f * (DayLength.Measured ? DayLength.Factor : 1f);
+    // One continuous visit inside: 3 real minutes normally (and on long days), scaling down to a 2-minute floor on shorter modded days.
+    internal static float MinInsideSeconds => DayLength.Measured && DayLength.Factor < 1f
+        ? Mathf.Max(MinShortDayInsideSeconds, BaseInsideSeconds * DayLength.Factor)
+        : BaseInsideSeconds;
+
+    // Real seconds after landing before it can fire today (scales with day length, capped at 10 real minutes).
+    private static float EarliestSeconds => Mathf.Min(
+        MaxMinutesAfterLanding * 60f,
+        MinMinutesAfterLanding * 60f * (DayLength.Measured ? DayLength.Factor : 1f));
 
     private static float SinceLanding => Time.time - landedAt;
 
@@ -99,12 +98,12 @@ internal sealed class LostTimeSymptom : ArmedSymptom
         {
             return landing + Invariant($"waits for you to go in, stay {MinInsideSeconds:F0} s, and come out");
         }
-        float visit = Time.time - insideSince;
+        float visit = SanityMeter.CurrentInsideTripSeconds;
         return landing + (visit >= MinInsideSeconds ? Invariant($"inside {visit:F0} s: fires when you step out")
             : Invariant($"inside {visit:F0} s (needs {MinInsideSeconds:F0} before an exit counts)"));
     }
 
-    protected override string CantArmReason(PlayerControllerB player)
+    protected override string CantTriggerReason(PlayerControllerB player)
     {
         TimeOfDay timeOfDay = TimeOfDay.Instance;
         if (timeOfDay == null || timeOfDay.currentLevel == null || !timeOfDay.currentLevel.planetHasTime)
@@ -115,18 +114,13 @@ internal sealed class LostTimeSymptom : ArmedSymptom
         {
             return "used today";
         }
-        if (!allowedToday)
-        {
-            return "not today (daily roll)";
-        }
         if (ShipLeaving(timeOfDay))
         {
             return "the ship is leaving (early vote or the midnight warning)";
         }
-        // Armed no earlier than one full visit before it could fire, so it doesn't hold an armed slot all morning.
-        if (SinceLanding < EarliestSeconds - MinInsideSeconds)
+        if (SinceLanding < EarliestSeconds)
         {
-            return Invariant($"too early: {SinceLanding / 60f:F1} min since landing (armed from {(EarliestSeconds - MinInsideSeconds) / 60f:F1})");
+            return Invariant($"too early: {SinceLanding / 60f:F1} min since landing (triggers from {EarliestSeconds / 60f:F1})");
         }
         float hour = HourOf(timeOfDay.normalizedTimeOfDay, timeOfDay.numberOfHours);
         if (hour > LatestShownHour - LeastLieHours)
@@ -134,60 +128,6 @@ internal sealed class LostTimeSymptom : ArmedSymptom
             return $"too late: {Clock(hour)} (nothing believable left to lose)";
         }
         return "";
-    }
-
-    // Only on the way out (HandleExit). Armed from the debug menu with checks ignored, any exit will do.
-    protected override bool TryFire(PlayerControllerB player, SanityTier tier)
-    {
-        TimeOfDay timeOfDay = TimeOfDay.Instance;
-        if (!exiting || timeOfDay == null)
-        {
-            return false;
-        }
-        if (!ArmedByDebug)
-        {
-            if (exitVisitSeconds < MinInsideSeconds)
-            {
-                Miss("short visit");
-                return false;
-            }
-            if (SinceLanding < EarliestSeconds)
-            {
-                Miss("too soon after landing");
-                return false;
-            }
-            if (ShipLeaving(timeOfDay))
-            {
-                return false;
-            }
-        }
-
-        float hourNow = HourOf(timeOfDay.normalizedTimeOfDay, timeOfDay.numberOfHours);
-        float shownHour = Random.Range(EarliestShownHour, LatestShownHour);
-        if (shownHour - hourNow < LeastLieHours)
-        {
-            Miss("too late in the day");
-            return false;
-        }
-
-        float hours = Mathf.Max(1f, timeOfDay.numberOfHours);
-        lieOffset = (shownHour - hourNow) / hours;
-        ShownOffset = lieOffset;
-        lying = true;
-        usedToday = true;
-        lieStarted = Time.time;
-        timeOfDay.RefreshClockUI();   // the clock and its icon show the lie at once
-        float shownFraction = Mathf.Clamp(timeOfDay.normalizedTimeOfDay + lieOffset, 0f, 0.99f);
-        if (timeOfDay.sunAnimator != null)
-        {
-            timeOfDay.sunAnimator.SetFloat("timeOfDay", shownFraction);   // the sky, before this frame is drawn
-        }
-        PlayCue(timeOfDay, shownFraction);
-
-        Telemetry.Event("LOST_TIME", shownHour - hourNow, Invariant(
-            $"real {Clock(hourNow)} shown {Clock(shownHour)} (+{shownHour - hourNow:F1} h) after {exitVisitSeconds:F0} s inside, {SinceLanding / 60f:F1} min after landing"));
-        Chains.Trigger(this, "shown");
-        return true;
     }
 
     // Called by the entrance hook (EntrancePatch) right after the game moves you out of the facility, in the same
@@ -199,20 +139,15 @@ internal sealed class LostTimeSymptom : ArmedSymptom
 
     protected override void WatchAlways(PlayerControllerB player)
     {
-        if (!rolledToday)
+        if (!dayStarted)
         {
-            rolledToday = true;
-            allowedToday = Random.value < DailyChance;
+            dayStarted = true;
             landedAt = Time.time;
         }
 
         // Time inside on this visit, and the moment you step out. An exit the entrance hook didn't see (another mod's
         // teleport, say) is caught here instead, a frame later.
         bool inside = player.isInsideFactory && !player.isPlayerDead;
-        if (inside && !wasInside)
-        {
-            insideSince = Time.time;
-        }
         if (wasInside && !inside && !player.isPlayerDead)
         {
             HandleExit(player);
@@ -220,11 +155,6 @@ internal sealed class LostTimeSymptom : ArmedSymptom
         wasInside = inside;
 
         TimeOfDay timeOfDay = TimeOfDay.Instance;
-        if (IsArmed && timeOfDay != null && ShipLeaving(timeOfDay))
-        {
-            Drop("the ship is leaving");
-        }
-
         if (!lying)
         {
             return;
@@ -262,8 +192,7 @@ internal sealed class LostTimeSymptom : ArmedSymptom
 
     protected override void ResetDayState()
     {
-        rolledToday = false;
-        allowedToday = false;
+        dayStarted = false;
         usedToday = false;
         wasInside = false;
         exitHandledFrame = -10;
@@ -277,30 +206,61 @@ internal sealed class LostTimeSymptom : ArmedSymptom
             return;
         }
         exitHandledFrame = Time.frameCount;
-        exitVisitSeconds = Time.time - insideSince;
-        if (!IsArmed)
+        float exitVisitSeconds = SanityMeter.CurrentInsideTripSeconds > 0f
+            ? SanityMeter.CurrentInsideTripSeconds
+            : SanityMeter.LastCompletedInsideTripSeconds;
+
+        TimeOfDay timeOfDay = TimeOfDay.Instance;
+        if (usedToday || lying || timeOfDay == null || timeOfDay.currentLevel == null || !timeOfDay.currentLevel.planetHasTime
+            || !CanAttempt(player))
+        {
+            return;
+        }
+        if (!DebugIgnoreConditions)
+        {
+            if (exitVisitSeconds < MinInsideSeconds || SinceLanding < EarliestSeconds || ShipLeaving(timeOfDay))
+            {
+                return;
+            }
+        }
+
+        float hourNow = HourOf(timeOfDay.normalizedTimeOfDay, timeOfDay.numberOfHours);
+        float shownHour = Random.Range(EarliestShownHour, LatestShownHour);
+        if (shownHour - hourNow < LeastLieHours)
+        {
+            return;
+        }
+        if (!RollMoment())
         {
             return;
         }
 
-        exiting = true;
-        try
+        float hours = Mathf.Max(1f, timeOfDay.numberOfHours);
+        lieOffset = (shownHour - hourNow) / hours;
+        ShownOffset = lieOffset;
+        lying = true;
+        usedToday = true;
+        lieStarted = Time.time;
+        timeOfDay.RefreshClockUI();   // the clock and its icon show the lie at once
+        float shownFraction = Mathf.Clamp(timeOfDay.normalizedTimeOfDay + lieOffset, 0f, 0.99f);
+        if (timeOfDay.sunAnimator != null)
         {
-            if (!FireIfFree(player) && HeldBy.Length > 0)
-            {
-                Miss("exit held by " + HeldBy);
-            }
+            timeOfDay.sunAnimator.SetFloat("timeOfDay", shownFraction);   // the sky, before this frame is drawn
         }
-        finally
-        {
-            exiting = false;
-        }
+        PlayCue(timeOfDay, shownFraction);
+        SpectatorSync.SendLostTimeStart(lieOffset, FakeSeconds, SlideSeconds, (int)timeOfDay.GetDayPhase(shownFraction));
+
+        Telemetry.Event("LOST_TIME", shownHour - hourNow, Invariant(
+            $"real {Clock(hourNow)} shown {Clock(shownHour)} (+{shownHour - hourNow:F1} h) after {exitVisitSeconds:F0} s inside, {SinceLanding / 60f:F1} min after landing"));
+        DayStats.NoteLostTime(SinceLanding / 60f, exitVisitSeconds);
+        CommitMoment(player);
     }
 
     private static void EndLie(string ended)
     {
         lying = false;
         ShownOffset = 0f;
+        SpectatorSync.SendLostTimeEnd();
         TimeOfDay timeOfDay = TimeOfDay.Instance;
         if (timeOfDay != null && HUDManager.Instance != null)
         {

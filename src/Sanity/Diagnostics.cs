@@ -66,6 +66,10 @@ internal static class Diagnostics
             string tip = trigger.interactable ? trigger.hoverTip : trigger.disabledHoverTip;
             return string.IsNullOrEmpty(tip) ? "" : "a trigger (" + trigger.gameObject.name + ")";
         }
+        if (player.gameplayCamera == null)
+        {
+            return "";
+        }
         Transform eye = player.gameplayCamera.transform;
         if (Physics.Raycast(new Ray(eye.position, eye.forward), out RaycastHit hit, player.grabDistance, player.interactableObjectsMask)
             && hit.collider.gameObject.layer != 8 && hit.collider.gameObject.layer != 30 && hit.collider.CompareTag("PhysicsProp"))

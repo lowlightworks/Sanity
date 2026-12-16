@@ -31,14 +31,14 @@ confirm or deny anything.
 
 ## Rules the mod follows
 
-- **Only on your screen.** The mod sends no game messages of its own (the anonymous stats, if a player chooses to
-  share them, go to a web address, not to other players). Two things reach other players, both through the
-  game's own code: a key used on the fake locked door is really used up, and the phantom hit's flinch holds back the
-  game's own animation updates to others for 1.2 s (so they don't see it). Everything else is local: the flicker (the
-  game's `RoundManager.FlickerLights`), fear (the game's local fear value), every sound, the walkie, lost time's clock
-  and sky, the vanished item (hidden only for you; teammates can still see and take it) and the HUD. Loot recovery
-  only reads the host's scrap-value message. So only the player who wants the mod needs it; the host and the others
-  don't, and mismatched versions are fine.
+- **Client-side compatible, with automatic multiplayer features.** Each player tracks their own meter and symptoms
+  locally, and Sanity still runs standalone if the host or teammates don't have it installed. When the host and peers
+  also have matching Sanity versions, networked features (`SanityNet.cs`) turn on automatically using NGO custom named
+  messages (zero extra dependencies, zero custom prefabs): currently **dead-player spectating** (`SpectatorSync.cs`),
+  sending zero spectator traffic while everyone is alive. The two vanilla-path interactions remain: a key used on the
+  fake locked door is really used up, and a phantom hit holds back the game's animation updates to living teammates for
+  1.2 s (while still triggering a 3rd-person flinch only on dead spectators). Anonymous stats, if enabled, POST once per
+  day to a web endpoint, never containing personal data.
 - **No custom assets.** Every sound and effect is the game's own.
 - **Never break the game.** If something expected is missing, that effect is skipped quietly. Every hook into the
   game's code catches its own errors and reports the first one once (`Safety.cs`).
@@ -125,76 +125,76 @@ line, but only climb back once 3 above it, so the tier doesn't flicker at the ed
 
 The director decides **when** a symptom happens and **which** one.
 
-**When:** every frame there's a small chance. Per second it's 0.044 x depth x dip x tension x wave x mood:
-- depth: how far below Calm you are (0.4 just below the line, 1 at 0).
+**When:** every frame there's a small chance for ambient symptoms. Per second it's 0.024 x depth x dip x tension x wave x mood x ScareFrequency x ship:
+- depth: how far below Calm you are (0.22 just below the line, 1 at 0).
 - dip: low right after a symptom, back to about 95% after 24 s (a soft cooldown).
-- tension: grows the longer it's been quiet (doubles after 2 quiet minutes), so there are no long droughts.
+- tension: grows the longer it's been quiet (doubles after 2 quiet minutes at default frequency, scaled by `ScareFrequency` and slowed in the ship), so there are no long droughts.
 - waves: the chance runs at x1.6 for about 2 minutes, then x0.4 for about 1.5 minutes, switching at random, which
   makes the spacing less regular.
 - mood: each player's day gets a mood: steady, whispers (sounds more likely), tricks (sights), nerves (body), quiet
   (fewer) or restless (more).
+- ship: x0.25 while inside the ship, so it stays quiet (not silent) for the few symptoms still allowed there (walkie, fear, dread).
 
 No symptoms at Calm, while dead, or off a moon. Each day starts fresh.
 
-**Which:** a lottery by weight among the symptoms that make sense right now (their tier allows it and their own
+**Which:** a lottery by weight among the ambient symptoms that make sense right now (their tier allows it and their own
 conditions pass). The winner is accepted with a chance that's low if it played recently and recovers over its
 "recovery time", so recency is a soft limit. If it's turned down or can't play after all, the next is drawn in the
 same roll. If nothing plays, tension keeps building.
 
-**Armed symptoms** need a moment the director can't create (a door you look at, an item you walk up to, leaving the
-facility). Winning the lottery arms them, and they fire on their own when the moment comes. At most 2 wait at once;
-lost time, which can wait all day, has a slot of its own so it never blocks the others.
-They fire only at or below their tier, never within 5 s of another symptom you could notice, and are dropped if you
-die, the day ends, or nothing fitting comes up in time.
+**Opportunity symptoms** (`OpportunitySymptom.cs`: locked door, vanishing item, lost time) need a discrete player
+moment (looking at a closed door, approaching an item, exiting the facility late). They stay out of the random
+lottery, watch silently for their real moment, and ask the director whether now is a good time using the same shared
+pacing clock, tier, waves, mood, recovery, and `ScareFrequency`. When one fires, it resets dip and tension just like
+an ambient symptom; when you walk past or nothing matches, zero turns are wasted.
 
 **Held while you sprint:** phantom sounds and steps would be drowned out by your own footsteps, so one drawn while you
-sprint is held instead of skipped (`SprintHold.cs`). Like arming, the roll is spent and the director carries on. It
-plays as soon as you stop sprinting (if it still makes sense), or is dropped after 10 s. One at a time, and it doesn't
-count toward the 2 armed symptoms.
-
-**Chains:** some symptoms can bring a likely follow-up a moment later, so two things line up into "that was real":
-a rush of footsteps that reaches you can hit you, a teammate's "death" on the radio can bring dread, a sound coming
-closer can kill the lights, and lost time can be followed by a walkie click. The locked door and the vanishing item
-deliberately have no follow-ups: they should leave you thinking "it was just locked" or "I misremembered".
+sprint is held instead of skipped (`SprintHold.cs`). The roll is spent and the director carries on. It plays as soon as
+you stop sprinting (if it still makes sense), or is dropped after 10 s. One at a time.
 
 **Peaks and relaxing:** after a big moment (dread, a rush reaching you, the death static, Breaking hits, the
 Presence's finale) the crisis passes sooner and the director rests for 50 s.
 
-**Echoes:** a real scare near a monster can come back 1-5 minutes later as that monster's phantom sound.
+**Detected monsters & jumpiness:** spotting a monster (within 35 m in view), hearing one nearby, or suffering a
+real fear jump raises that monster's weight (`x2.5`, fading over ~3 minutes) for phantom sounds, hits and masks.
+Real danger (detection, fear, damage, nearby teammate death) also gives phantom sounds a soft jumpiness lift for a
+couple minutes.
 
 ## Symptoms (`Symptoms/`)
 
-| Symptom | From tier | Weight | Recovery |
+| Symptom | From tier | Weight / chance | Recovery |
 |---|---|---|---|
-| Flicker (armed) | Uneasy | 1 | 60 s |
+| Flicker | Uneasy | 1.35 | 60 s |
 | Phantom sound | Uneasy | 0.6 | 90 s |
 | Phantom steps | Uneasy | 0.9 | 120 s |
 | Phantom walkie | Uneasy | 0.8 | 150 s |
 | The Presence | Uneasy | 0.9 | 240 s |
-| Lost time (armed) | Uneasy | 3 | 600 s |
-| Locked door (armed) | Uneasy | 1 at Uneasy, 1.6 below | 300 s |
-| Vanishing item (armed) | Uneasy | 1 at Uneasy, 1.6 below | 240 s |
-| Phantom fear | Disturbed | 0.8 | 120 s |
+| Lost time (opportunity) | Uneasy | 80% on exit (once/day) | 600 s |
+| Locked door (opportunity) | Uneasy | 14% per approach (paced) | 420 s |
+| Vanishing item (opportunity) | Uneasy | 5.5% per reach (paced) | 420 s |
+| Phantom fear | Disturbed | 0.35 | 240 s |
 | Phantom hit | Disturbed | 0.8 | 180 s |
-| Phantom dread | Breaking | 0.5 | 300 s |
+| Phantom dread | Breaking | 0.35 | 420 s |
 
 Phantoms placed in the world (sounds, steps) come from behind or beside you, on walkable floor at about your height.
 Phantom sounds and steps share one slot: only one plays at a time. Every phantom falls off as if it were 1.8x closer
 than it is (times the `PhantomLoudness` config), because at real loudness they were too easy to miss; direction and
 wall muffling stay true.
 
-- **Flicker:** the game's own light flicker (the Ghost Girl's function), on your screen only. It waits for a moment
-  you'd notice: you look at a powered light within 12 m, or you're standing in one's light. Disturbed adds flashlights
-  stuttering; Breaking makes them cut out briefly.
+- **Flicker:** the game's own light flicker (the Ghost Girl's function), on your screen only. Triggers only when
+  you are inside a powered facility looking at a powered light within 12 m, or standing right under one within 6 m.
+  Disturbed adds flashlights stuttering; Breaking makes them cut out briefly.
 - **Phantom fear:** the game's own fear effect (music, screen filter, heartbeat) with nothing there: a fixed spike to
-  0.6, the value the game uses for spotting a Bracken. Only in a quiet moment (no real fear for 150 s).
+  0.6, the value the game uses for spotting a Bracken. Only in a quiet moment (no real fear for 150 s, and at least
+  150 s after any prior fake spike).
 - **Phantom dread:** the bigger, rarer version at Breaking: a spike to 0.9, the game's value for a Coilhead or a dead
   body.
 - **Phantom sound:** a real monster's sound with nothing there, only from monsters that fit this moon and where you
-  are, more likely ones that are really alive, and from a different direction than a real one nearby. Distance by
-  tier: Uneasy 10-16 m, Disturbed 6-11 m, Breaking 3.5-7 m (rhythmic sounds approach you at Breaking). A night monster
-  that isn't out yet is heard only about a third of the time before late afternoon. Drawn while you sprint, it waits
-  for you to slow down (see the director).
+  are. Holds back on tiny monster pools (1-2 monsters), avoids repeating the same monster right away (~3.5 min
+  recovery), favors monsters you recently detected, and keeps at least 8 m clear of a real monster of the same kind.
+  Never plays while inside the ship. Distance by tier: Uneasy 10-16 m, Disturbed 6-11 m, Breaking 3.5-7 m (rhythmic
+  sounds approach you at Breaking). A night monster that isn't out yet (and hasn't been detected) is heard only about a
+  third of the time before late afternoon. Drawn while you sprint, it waits for you to slow down (see the director).
 - **Phantom steps:** the game's own footsteps with nobody there. Uneasy: someone walking past 8-13 m away. Disturbed:
   steps following you 6-9 m behind, a beat after each of yours. Breaking: a sprint from 10-12 m that closes in to
   1.5-2.5 m behind you. Looking toward them ends it. Never with a teammate within 15 m. Drawn while you sprint, they
@@ -204,7 +204,7 @@ wall muffling stay true.
   then the static of a teammate dying. Needs another player with a walkie who isn't in plain view.
 - **Phantom hit:** an attack sound behind you, then that monster's own hit, with the damage it really does in the game
   (hoarding bug 30, thumper 40, hygrodere 35, baboon hawk 20, snare flea, butler and giant sapsucker 10, puma 7; a
-  person, after a rush of footsteps or as the Presence's mask, 20). One hit, never out of silence: on its own it
+  person, as the Presence's mask, 20). Never plays while inside the ship. One hit, never out of silence: on its own it
   needs its attack sound, and the Presence's comes right after its step behind you. Monsters that only kill don't
   fake hits.
   The game's own hit effects: HUD, damage sound, visor cracks, camera shake (big from 20 up), flinch, and a fear spike
@@ -219,12 +219,13 @@ wall muffling stay true.
   10 PM, the sky and light match, and the game's own music cue for a new part of the day plays. The fake clock keeps
   running at the game's own pace (it's always the real time plus a fixed jump). After 12 s the clock and sky slide
   back to the real time.
-  - When: at least 6 real minutes after landing on a normal-length day (longer in proportion on longer days), and
-    after one unbroken visit inside of at least 3 minutes (the visit can start earlier). At most once a day, on 80% of
-    days (each player's own roll).
+  - When: at least 6 real minutes after landing on a normal-length day (scaling with day length up to a 10-minute
+    ceiling on long days), and after one unbroken visit inside of at least 3 real minutes (scaling down to a 2-minute
+    floor on shorter modded days; the visit can start earlier). At most once a day, 80% chance on an eligible exit
+    (scaled up to 1.5x by `ScareFrequency`).
   - It's applied as you go through the exit, so it's already night the moment you're outside; it never switches in
     front of you.
-  - Never once the ship is leaving (an early-leave vote or the game's midnight warning): it isn't armed, and one
+  - Never once the ship is leaving (an early-leave vote or the game's midnight warning): it won't trigger, and one
     that's showing ends at once, so the clock never contradicts the game's "return by" message.
   - The latest fake time is 10 PM, before the game's own "ship leaving soon" warning would appear.
 - **The Presence:** something unseen that stays around for 30-70 s and moves like a creature, along real paths at your
@@ -242,11 +243,13 @@ In `BepInEx/config/Lowlight.Sanity.cfg`, or in game with LethalConfig.
 | Symptoms / (one per symptom) | on | Off: that symptom never happens on its own (the debug menu can still fire it). |
 | Tuning / DrainMultiplier | 1 | How fast sanity drops (also scales the instant drops). |
 | Tuning / RecoveryMultiplier | 1 | How fast it comes back. |
+| Tuning / ScareFrequency | 1 | How often symptoms happen once sanity drops (0.5 = half as often, 2 = twice as often, 0 = none). |
 | Tuning / PhantomLoudness | 1 | How loud phantom steps and sounds are (2 = louder, 0.5 = quieter). |
 | Weather / Overrides | empty | Replace any weather's numbers: `Name=outside/inside/nightHeadStart;...` (see the meter). |
 | Stats / ShareAnonymousStats | on | The anonymous stats (see below). |
 | Development / DetailedTestLog | off | The detailed local log, for playtesting (see below). |
 | Debug / ShowSanityReadout, EnableDebugKeys, ShowPresence | off | The testing tools (see below). |
+| Internal / ConfigVersion | 1 | Internal marker so major updates can reset tuning defaults once without changing `ShareAnonymousStats`. |
 
 ## Compatibility
 
@@ -254,17 +257,36 @@ In `BepInEx/config/Lowlight.Sanity.cfg`, or in game with LethalConfig.
 - Lategame Upgrades: Locksmith can pick the fake locked door; speed upgrades and longer days are measured, not assumed
   (`DayLength.cs`).
 - Weathers: names come from WeatherRegistry when it's installed (Wesley's Weathers, by Magic_Wesley, and most other
-  weather mods use it). Wesley's Weathers has its own numbers; other modded weathers count as clear unless set in
-  `Weather/Overrides`.
+  weather mods use it), reading the true active weather on the moon (ignoring disguised/uncertain terminal forecasts
+  like `?` or `[UNKNOWN]` and adapting within 5 s to mid-day weather switches). Wesley's Weathers has its own numbers,
+  and combined `+` weathers (such as `Stormy + Flooded`) stack with diminishing returns (strongest weather plus half of
+  each extra weather's drain, capped at 1.6x outside and 1.4x inside, using the highest night head start); other
+  unrecognized modded weathers count as clear unless set in `Weather/Overrides`.
 - Modded moons and interiors work. Phantom sounds, the hit's attack sound and the Presence's masks only imitate vanilla
   monsters for now (see the known issues).
+
+## Dead-player spectating & networking (`SanityNet.cs`, `SpectatorSync.cs`)
+
+On lobby join, clients send a tiny version handshake over NGO's `CustomMessagingManager`; if the host lacks Sanity or
+differs in protocol version, Sanity silently stays standalone. When the host and peers match and at least one teammate
+is dead, a living player's hallucinations are relayed via the host strictly to dead spectators watching that player:
+- **World audio:** monster sounds, footsteps, and the Presence in 3D from the spectator's camera.
+- **Lights & items:** synchronized light flickers, and vanishing items hidden visually, audibly, and from scans without
+  touching colliders.
+- **Fake hit:** the damage sound effect and a 3rd-person body flinch visible to spectators (never sent to living teammates).
+- **Lost time:** the evening sky/ambient lighting and time-of-day music cue when the watched teammate steps outside.
+- **Phantom walkie:** clicks, relayed footsteps/monster sounds, and death static keyed by walkie `NetworkObjectId`,
+  working regardless of whether the walkie is held or pocketed via inventory mods.
+
+No special spectator labels or UI indicators are shown, and switching cameras, reviving, or leaving the moon tears down
+all active spectator effects immediately. `SanityNet.cs` provides a reusable foundation for future networked features.
 
 ## Testing tools (all off by default)
 
 - `ShowSanityReadout`: sanity, tier, rate, fear and the director's chance on screen.
-- `EnableDebugKeys`: F8 fires a random symptom that makes sense right now; F7 opens a debug menu with four tabs: Now
-  (what the meter and director are doing, armed symptoms and what holds them), Symptoms (fire or arm any symptom),
-  Log (the last 80 events) and Tools (set sanity, freeze, ignore conditions, always chain, the development log and
+- `EnableDebugKeys`: F8 fires a random ambient symptom that makes sense right now; F7 opens a debug menu with four tabs: Now
+  (what the meter and director are doing, staged opportunity tests and what's showing), Symptoms (fire or stage any symptom),
+  Log (the last 80 events) and Tools (set sanity, freeze, ignore conditions, the development log and
   stats switches, loudness).
 - `ShowPresence`: a red ball where the Presence is.
 - `Diagnostics.cs` records when the game's interact prompt goes missing, with what the mod was doing at the time.
@@ -275,7 +297,7 @@ All of the mod's own files live in its own folder.
 
 **Anonymous stats** (`ShareAnonymousStats`, on by default): one small JSON packet per player per in-game day
 (`DayStats.cs`), sent in the background when the day ends (`StatsUploader.cs`) to a Google Apps Script that appends it
-as a row of a spreadsheet (`tools/stats-endpoint/Code.gs`).
+as a row of a spreadsheet tab named after the mod version (`tools/stats-endpoint/Code.gs`).
 - The notice: a one-time box on the main menu (`StatsPanel.cs`: an orange border and text in the game's menu font)
   says so and offers Turn off. It shows once the menu is free (no loading screen or popup) and closes on a choice, on
   any menu button, when the menu moves on, or after 30 s. Nothing is sent until it has been on screen. Whether it was
@@ -284,15 +306,18 @@ as a row of a spreadsheet (`tools/stats-endpoint/Code.gs`).
   should hear about).
 - Sending: packets wait in `stats/queue/` if they can't be sent (turning sharing off deletes them); the last 10 sent
   are kept in `stats/sent/` for the player to read.
-- Contents, in short: build and a per-launch random code; the day's context (moon, interior and weather with their
-  source mod if modded, players, host or not, day length, how it ended), read once a second on the moon; time per tier
-  and per place; trips inside; per-symptom counts; reactions against control moments; each phantom sound's monster,
-  place and ground (the floor under you, read when it plays) and each phantom hit's imitated monster and damage;
-  monsters on the moon; real scares, damage, death and revives; when the apparatus was pulled; loot; settings; debug
-  use; frame rate; a few watched mods, including the test tools Imperium and UnityExplorer (the day is still used,
-  but they can stop the clock or the spawns, which explains odd values). Never names, IDs, positions or times. The
-  README lists every field. `schema` changes whenever a field changes meaning; unknown values are "unknown" or -1, and
-  a failure in one part never stops the rest.
+- Contents, in short (`SchemaVersion = 2`): build and a per-launch random code; the day's context (moon, interior and
+  weather with their source mod if modded, players, host or not, day length, how it ended), read once a second on
+  the moon; time per tier and per place; trips inside (shared from `SanityMeter`); per-symptom counts (including
+  inside/outside/ship counts); reactions against control moments (controls split into inside/outside/ship/calm, plus
+  per-symptom places); each phantom sound's monster, selection origin (`detected` vs `pool`), pool size, recent-danger
+  jumpiness, place and ground (the floor under you, read when it plays) and each phantom hit's imitated monster and
+  damage; monsters on the moon; real scares, damage, death and revives; when the apparatus was pulled; loot; settings;
+  debug use; frame rate; a few watched mods, including the test tools Imperium and UnityExplorer (the day is still used,
+  but they can stop the clock or the spawns, which explains odd values). Structured numbers flow directly from
+  gameplay systems into `DayStats` (no log-sentence parsing). Never names, IDs, positions or times. The README lists
+  every field. `schema` changes whenever a field changes meaning; unknown values are "unknown" or -1, and a failure
+  in one part never stops the rest.
 
 **Development log** (`Development/DetailedTestLog`, for playtesting; also switchable in the F7 menu's Tools tab): a
 detailed CSV per game launch in `telemetry/` inside the mod's folder. Players appear as P1, P2... The stats are
@@ -335,7 +360,6 @@ Where to start reading the code: the comment at the top of `src/Sanity/Plugin.cs
 | Interiors that don't tag their lights the way the game expects can't flicker. | Limitation (the flicker is the game's own). |
 | The game's interact prompt was seen disappearing once during testing. | Not caused by Sanity as far as known; the mod records it when it happens. |
 | The locked door can be opened right after it showed "Locked". | By design: like the vanishing item, it should leave you thinking "it was just locked". |
-| Phantom hits can happen in the ship. | By design: rare enough. |
 | The meter and its tuning come from a handful of sessions with one group and one modpack. | Expect balance changes. |
 
 ## Ideas and plans
@@ -364,13 +388,11 @@ Spitballed during development. Not built and not promised; some may never happen
 | The Presence doing more | Symptoms | It could set up the locked door or vanishing item in a way that reads as one coherent thing. |
 | Micro-texture | Director | Very rare, tiny effects at Uneasy (one far step, one light blinking once) outside the normal count. |
 | Smarter picks | Director | Choose the symptom that makes the most sense, not only by chance. |
-| Frequency dial and daily budget | Director | One overall dial that keeps the curve's shape; a soft budget per day. |
+| Daily scare budget | Director | Soft cap or pace adjustment across a full day. |
 | Symptoms that cost sanity | Meter | |
 | More inputs to the meter | Meter | Darkness inside (beyond the apparatus), line of sight for company, more teammates together, moon difficulty. |
 | A hard mode | Meter | Slower fall but harder recovery, to compare with the current one. |
 | Fairer loot sharing | Meter | Split by how much of the trip each hauler carried it. |
 | Effects that are actually dangerous | Gameplay | A later phase; everything is harmless for now. |
-| A recap after each round | Gameplay | What you experienced, revealed afterwards. |
+| A recap after each round | Gameplay | What you experienced, revealed afterwards (shelved until symptom effectiveness is stronger). |
 | Sync settings with the host | Multiplayer | So a group plays with the same tuning. |
-| Spectating | Multiplayer | Planned (0.0.4 or later): dead players hear and see what the player they watch goes through (sounds at the same spots, heard from their own free camera; the lights; the item vanishing), blending into vanilla spectating. Needs the mod's own messages, so every player needs the mod. |
-| Automatic builds and releases | Tooling | A GitHub Action that builds and uploads a release. |

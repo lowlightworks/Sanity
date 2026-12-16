@@ -305,6 +305,115 @@ internal static class MonsterSoundCatalog
         return null;
     }
 
+    internal static bool TryGetIndices(MonsterSound target, out byte catalogKind, out byte entryIndex, out byte soundIndex)
+    {
+        if (FindInCatalog(All, target, out entryIndex, out soundIndex))
+        {
+            catalogKind = 0;
+            return true;
+        }
+        if (FindInCatalog(Attackers, target, out entryIndex, out soundIndex))
+        {
+            catalogKind = 1;
+            return true;
+        }
+        catalogKind = 0;
+        entryIndex = 0;
+        soundIndex = 0;
+        return false;
+    }
+
+    internal static bool TryGet(byte catalogKind, byte entryIndex, byte soundIndex, out MonsterEntry? entry, out MonsterSound? sound)
+    {
+        MonsterEntry[] catalog = catalogKind == 0 ? All : catalogKind == 1 ? Attackers : Array.Empty<MonsterEntry>();
+        if (entryIndex < catalog.Length)
+        {
+            MonsterEntry candidate = catalog[entryIndex];
+            if (soundIndex < candidate.Sounds.Length)
+            {
+                entry = candidate;
+                sound = candidate.Sounds[soundIndex];
+                return true;
+            }
+        }
+        entry = null;
+        sound = null;
+        return false;
+    }
+
+    // Finds a matching EnemyAI on this moon (preferring a live instance, else the level's prefab) so spectators can resolve clips and sources.
+    internal static EnemyAI? FindExample(MonsterEntry entry)
+    {
+        RoundManager roundManager = RoundManager.Instance;
+        if (roundManager != null && roundManager.SpawnedEnemies != null)
+        {
+            foreach (EnemyAI enemy in roundManager.SpawnedEnemies)
+            {
+                if (enemy != null && entry.Is(enemy))
+                {
+                    return enemy;
+                }
+            }
+        }
+        StartOfRound startOfRound = StartOfRound.Instance;
+        SelectableLevel? level = startOfRound != null ? startOfRound.currentLevel : null;
+        if (level == null)
+        {
+            return null;
+        }
+        EnemyAI? example = FindPrefab(level.Enemies, entry);
+        if (example == null)
+        {
+            example = FindPrefab(level.OutsideEnemies, entry);
+        }
+        if (example == null)
+        {
+            example = FindPrefab(level.DaytimeEnemies, entry);
+        }
+        return example;
+    }
+
+    private static bool FindInCatalog(MonsterEntry[] catalog, MonsterSound target, out byte entryIndex, out byte soundIndex)
+    {
+        for (int e = 0; e < catalog.Length && e <= byte.MaxValue; e++)
+        {
+            MonsterSound[] sounds = catalog[e].Sounds;
+            for (int s = 0; s < sounds.Length && s <= byte.MaxValue; s++)
+            {
+                if (ReferenceEquals(sounds[s], target))
+                {
+                    entryIndex = (byte)e;
+                    soundIndex = (byte)s;
+                    return true;
+                }
+            }
+        }
+        entryIndex = 0;
+        soundIndex = 0;
+        return false;
+    }
+
+    private static EnemyAI? FindPrefab(System.Collections.Generic.List<SpawnableEnemyWithRarity>? spawns, MonsterEntry entry)
+    {
+        if (spawns == null)
+        {
+            return null;
+        }
+        foreach (SpawnableEnemyWithRarity spawn in spawns)
+        {
+            if (spawn == null || spawn.enemyType == null || spawn.enemyType.enemyPrefab == null)
+            {
+                continue;
+            }
+            EnemyAI? ai = spawn.enemyType.enemyPrefab.GetComponent<EnemyAI>();
+            if (ai != null && entry.Is(ai))
+            {
+                return ai;
+            }
+        }
+        return null;
+    }
+
     // Some monsters store a single clip instead of a list.
     private static AudioClip[]? One(AudioClip? clip)
     {

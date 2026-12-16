@@ -5,20 +5,20 @@ using static System.FormattableString;
 
 namespace Sanity.Symptoms;
 
-// An item that isn't there when you reach it. Armed by the director; it fires the next time an item on the ground is
-// both within 1 m of your reach (the game's grab distance, so a longer reach from upgrades counts; the extra metre so
-// it's gone before you could grab it) and right where you're looking (a narrow cone around the centre of your view,
-// not the screen edge), and wasn't a moment before: you walked up to it while looking at it, or you were already in
-// reach and turned to look at it. Inside the facility or outside, never in the ship. At that moment it's gone. Gone
-// means gone, on your screen: not drawn, its lights off, its sounds muted, nothing to grab (its colliders are off)
-// and nothing to scan (its scan node is off). Scrap and tools alike. It comes back when:
+// An item that isn't there when you reach it. Opportunity symptom: triggers on its own discrete moment the next
+// time an item on the ground is both within 1 m of your reach (the game's grab distance, so a longer reach from upgrades
+// counts; the extra metre so it's gone before you could grab it) and right where you're looking (a narrow cone around
+// the centre of your view, not the screen edge), and wasn't a moment before: you walked up to it while looking at it,
+// or you were already in reach and turned to look at it. Inside the facility or outside, never in the ship. At that
+// moment it's gone. Gone means gone, on your screen: not drawn, its lights off, its sounds muted, nothing to grab
+// (its colliders are off) and nothing to scan (its scan node is off). Scrap and tools alike. It comes back when:
 //   - you step back out of reach (1 m past it, so the edge doesn't flicker), or
 //   - you look away (it's fully off screen for 0.3 s): it's back when you look again, wherever you are, or
 //   - anyone picks it up or it moves (a teammate, a monster): it shows wherever it really is, or
 //   - you die, leave, or go into the ship, or after 3 minutes whatever happens.
 // Nothing is sent: everyone else still sees it where it is.
 // Never: the docked apparatus, a bee hive, bodies, anything held or still falling.
-internal sealed class VanishingItemSymptom : ArmedSymptom
+internal sealed class VanishingItemSymptom : OpportunitySymptom
 {
     private const float LookCone = 12f;            // degrees from the centre of your view
     private const float LookAhead = 6f;            // items this far beyond your reach are watched for the approach
@@ -30,16 +30,18 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
     private const float MaxSeconds = 180f;
     private const float ScanSeconds = 0.1f;
     private const float RecheckSeconds = 0.5f;     // re-hide parts the item's own code switched back on
+    private const float RecheckItemSeconds = 45f;  // don't re-roll the exact same item over and over while looting
     private const int ItemLayers = 64 | 512;       // the game's prop and interactable layers (items live there)
 
     private static readonly Collider[] Nearby = new Collider[48];
 
     // Watching for the moment: what you looked at on the last scan, and whether it was in reach then. The first scan
-    // after a pause (just armed, or held back) only sets this, so an item you were already looking at doesn't count.
+    // after a pause (or start) only sets this, so an item you were already looking at doesn't count.
     private GrabbableObject? lastLooked;
     private bool lastInReach;
     private float lastScanAt = -9999f;
     private float nextScan;
+    private readonly Dictionary<GrabbableObject, float> checkedAt = new Dictionary<GrabbableObject, float>();
 
     // Telemetry while it's gone: did you try to grab or scan where it was.
     private int grabTries;
@@ -69,22 +71,15 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    internal override float BaseWeight => 1.6f;
+    internal override float OpportunityChance => 0.055f;
 
-    // A bit less at Uneasy (the same as the flicker, the other armed sight symptom there), so it doesn't push out the
-    // sounds that make up most of Uneasy.
-    internal override float WeightAt(SanityTier tier) => tier == SanityTier.Uneasy ? 1f : BaseWeight;
-
-    internal override float RecoverySeconds => 240f;
-
-    // Waits up to 5 min.
-    protected override float ExpireSeconds => 300f;
+    internal override float RecoverySeconds => 420f;
 
     internal override string Waits => "an item in reach you look at";
 
     protected override bool Showing => hiding;
 
-    protected override string CantArmReason(PlayerControllerB player)
+    protected override string CantTriggerReason(PlayerControllerB player)
     {
         if (StartOfRound.Instance == null)
         {
@@ -97,11 +92,12 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         return "";
     }
 
-    protected override void OnArmed()
+    protected override void OnDebugArmed()
     {
         lastLooked = null;
         lastInReach = false;
         lastScanAt = -9999f;
+        checkedAt.Clear();
     }
 
     internal override string MomentStatus(PlayerControllerB player)
@@ -116,14 +112,20 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
             return "no item on the ground where you look";
         }
         string name = looked.itemProperties != null ? looked.itemProperties.itemName : looked.name;
-        return Invariant($"looking at {name} {reach:F1} m (fires at {player.grabDistance + Lead:F1} m, walking up or turning to it)");
+        return Invariant($"looking at {name} {reach:F1} m (triggers at {player.grabDistance + Lead:F1} m, walking up or turning to it)");
     }
 
-    protected override bool TryFire(PlayerControllerB player, SanityTier tier)
+    protected override void WatchMoment(PlayerControllerB player)
     {
-        if (player.isInHangarShipRoom || player.isPlayerDead || Time.time < nextScan)
+        if (!CanAttempt(player) || player.isInHangarShipRoom)
         {
-            return false;
+            lastLooked = null;
+            lastInReach = false;
+            return;
+        }
+        if (Time.time < nextScan)
+        {
+            return;
         }
         bool baseline = Time.time - lastScanAt > 0.5f;
         lastScanAt = Time.time;
@@ -137,21 +139,28 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         lastLooked = looked;
         lastInReach = inReach;
 
-        // Fires the moment an item is both in reach and looked at, and wasn't on the last scan.
+        // Triggers the moment an item is both in reach and looked at, and wasn't on the last scan.
         if (baseline || looked == null || !inReach || already)
         {
-            return false;
+            return;
+        }
+        if (!DebugPending && checkedAt.TryGetValue(looked, out float at) && Time.time - at < RecheckItemSeconds)
+        {
+            return;
+        }
+        checkedAt[looked] = Time.time;
+        if (!RollMoment())
+        {
+            return;
         }
 
         how = walkedUp ? "walked up to it" : "looked at it in reach";
         Hide(looked, bounds);
-        Vector3 away = PhantomPlacement.Flat(bounds.center - player.transform.position);
-        Chains.Trigger(this, "vanished", bounds.center + away * 4f, away);
         lastLooked = null;
         string what = looked.itemProperties != null ? looked.itemProperties.itemName : looked.gameObject.name;
         Telemetry.Event("VANISH", looked.scrapValue, Invariant(
             $"{what} value {looked.scrapValue} at {reachDistance:F1}m (reach {player.grabDistance:F1}m + {Lead:F0}m) {how} {(player.isInsideFactory ? "inside" : "outside")}, {OthersNear(looked, bounds.center)} other items within 2.5 m"));
-        return true;
+        CommitMoment(player);
     }
 
     protected override void WatchAlways(PlayerControllerB player)
@@ -190,6 +199,10 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         else if (Time.time - hiddenSince > MaxSeconds)
         {
             ended = "timed out";
+        }
+        else if (player.gameplayCamera == null)
+        {
+            ended = "no camera";
         }
         else
         {
@@ -264,6 +277,9 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
     protected override void ResetDayState()
     {
         lastLooked = null;
+        lastInReach = false;
+        lastScanAt = -9999f;
+        checkedAt.Clear();
     }
 
     // ---- Which item ----
@@ -275,6 +291,10 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         reachDistance = 0f;
         bounds = default;
         StartOfRound startOfRound = StartOfRound.Instance;
+        if (player.gameplayCamera == null)
+        {
+            return null;
+        }
         Transform eye = player.gameplayCamera.transform;
         int count = Physics.OverlapSphereNonAlloc(eye.position, player.grabDistance + LookAhead, Nearby, ItemLayers,
                                                   QueryTriggerInteraction.Collide);
@@ -371,6 +391,10 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
 
     private static bool OnScreen(PlayerControllerB player, Vector3 point)
     {
+        if (player.gameplayCamera == null)
+        {
+            return false;
+        }
         Vector3 view = player.gameplayCamera.WorldToViewportPoint(point);
         return view.z > 0f && view.x > -ScreenMargin && view.x < 1f + ScreenMargin
                && view.y > -ScreenMargin && view.y < 1f + ScreenMargin;
@@ -399,6 +423,10 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         {
             scanNode = node.gameObject;
             scanNode.SetActive(false);
+        }
+        if (item.NetworkObject != null)
+        {
+            SpectatorSync.SendVanishItem(item.NetworkObjectId, hidden: true);
         }
     }
 
@@ -472,6 +500,12 @@ internal sealed class VanishingItemSymptom : ArmedSymptom
         if (scanNode != null)
         {
             scanNode.SetActive(true);
+        }
+
+        GrabbableObject? restored = hidden;
+        if (restored != null && restored.NetworkObject != null)
+        {
+            SpectatorSync.SendVanishItem(restored.NetworkObjectId, hidden: false);
         }
 
         string partsHidden = Invariant($"{renderers.Count} renderers {lights.Count} lights {colliders.Count} colliders {muted.Count} sounds{(scanNode != null ? " + scan node" : "")}");

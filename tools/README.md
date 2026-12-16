@@ -70,7 +70,8 @@ there too, or replays stop matching the game.
 ## stats-endpoint/Code.gs: where the stats go
 
 A Google Apps Script attached to a Google Sheet. The mod sends each packet to its web address; the script checks that
-it looks like a Sanity packet and appends it as one row. It does nothing else. Setting it up (once):
+it looks like a Sanity packet and appends it as one row in a tab named after the mod version (`0.0.3`, `0.1.0`, etc.).
+It does nothing else. Setting it up (once):
 
 1. Create a Google Sheet (any name).
 2. In it: Extensions, Apps Script. Replace the code with `Code.gs`, and save.

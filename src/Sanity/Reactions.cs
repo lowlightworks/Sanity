@@ -68,6 +68,8 @@ internal static class Reactions
         internal bool Toward;
         internal bool Moved;
         internal Vector3 StartPos;
+        internal string Place = "outside";
+        internal bool BelowCalm;
         internal string Confound = "";
         internal string Context = "";
     }
@@ -135,7 +137,7 @@ internal static class Reactions
     internal static void Tick(PlayerControllerB player)
     {
         float dt = Time.deltaTime;
-        float yaw = player.gameplayCamera.transform.eulerAngles.y;
+        float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
         float yawDelta = hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
         lastYaw = yaw;
         hasYaw = true;
@@ -236,6 +238,8 @@ internal static class Reactions
             probe.StartAngle = PhantomPlacement.AngleFromLook(player, probe.Source);
         }
         string place = player.isInsideFactory ? "inside" : player.isInHangarShipRoom ? "ship" : "outside";
+        probe.Place = place;
+        probe.BelowCalm = SanityMeter.Tier != SanityTier.Calm;
         probe.Context = Invariant($"place={place} company={(SanityMeter.NearTeammate ? 1 : 0)} moving={(probe.SpeedBefore >= 1f ? 1 : 0)} tier={SanityMeter.Tier} fear={SanityMeter.Fear:F2} light={(LightOn(player) ? 1 : 0)} has_walkie={(probe.HasWalkie ? 1 : 0)}");
         return probe;
     }
@@ -313,9 +317,12 @@ internal static class Reactions
             .Append(' ').Append(probe.Context)
             .Append(" confound=").Append(probe.Confound.Length == 0 ? "none" : probe.Confound.Replace(' ', '_'));
         Telemetry.Event("REACTION", probe.Real ? 1f : 0f, Text.ToString());
+        bool clean = probe.Confound.Length == 0;
+        DayStats.NoteReaction(probe.Real, probe.Name, probe.Place, probe.BelowCalm, probe.Directional,
+            probe.Turned, probe.Stopped, probe.Sprinted, probe.Scan, clean);
         if (probe.StatsSound != null)
         {
-            DayStats.SoundReaction(probe.StatsSound, probe.Directional, probe.Turned, probe.Stopped, probe.Confound.Length == 0);
+            DayStats.SoundReaction(probe.StatsSound, probe.Directional, probe.Turned, probe.Stopped, clean);
         }
     }
 

@@ -7,13 +7,13 @@
     <!-- The display name. -->
     <AssemblyTitle>Sanity</AssemblyTitle>
     <!-- The version: plain x.y.z (Thunderstore and BepInEx need that). Goes up only when publishing. -->
-    <Version>0.0.3</Version>
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <!-- AI disclosure, as Thunderstore asks of AI-made mods. -->
   <ItemGroup>
-    <AssemblyMetadata Include="AI_Assisted_Creation" Value="This assembly was partially or fully created with the assistance of Generative AI (Claude Opus 5.5)." />
-    <AssemblyMetadata Include="AI_Model_Vendor" Value="Anthropic" />
+    <AssemblyMetadata Include="AI_Assisted_Creation" Value="This assembly was partially or fully created with the assistance of Generative AI (Claude and Gemini)." />
+    <AssemblyMetadata Include="AI_Model_Vendor" Value="Anthropic, Google" />
   </ItemGroup>
 
   <!-- Mod files to copy to the relative BepInEx directory after build -->

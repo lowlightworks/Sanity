@@ -83,6 +83,24 @@ internal static class PlayerControllerBPatch
         {
             Safety.Report("telemetry", e);
         }
+
+        try
+        {
+            SanityNet.Tick(__instance);
+        }
+        catch (Exception e)
+        {
+            Safety.Report("network handshake", e);
+        }
+
+        try
+        {
+            SpectatorSync.Tick(__instance);
+        }
+        catch (Exception e)
+        {
+            Safety.Report("spectator sync", e);
+        }
     }
 
     // Runs just BEFORE the game's JumpToFearLevel: note the fear level beforehand.

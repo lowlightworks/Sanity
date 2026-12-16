@@ -59,7 +59,7 @@ internal static class ClockPatch
     {
         try
         {
-            float offset = LostTimeSymptom.ShownOffset;
+            float offset = LostTimeSymptom.ShownOffset != 0f ? LostTimeSymptom.ShownOffset : SpectatorSync.LostTimeOffset;
             if (offset != 0f && __instance.sunAnimator != null)
             {
                 __instance.sunAnimator.SetFloat("timeOfDay", Mathf.Clamp(__instance.normalizedTimeOfDay + offset, 0f, 0.99f));

@@ -10,10 +10,9 @@ namespace Sanity;
 // A small testing window. F7 opens and closes it (only when EnableDebugKeys is on in the config).
 // While it's open, the mouse is freed and the camera stops turning, like the game's own menus.
 // A fixed-size window with four tabs.
-//   Now:      what's going on (meter, director, armed symptoms and why they wait, what's showing, chains pending,
-//             reliefs, the world, what's loaded).
+//   Now:      what's going on (meter, director, opportunity symptoms, what's showing, reliefs, the world, what's loaded).
 //   Symptoms: one line per symptom (allow tick, fire button, short state; hover a line for the whole of it).
-//   Log:      the last 80 events, newest first, filterable (symptoms, chains, the Presence, meter, problems).
+//   Log:      the last 80 events, newest first, filterable (symptoms, the Presence, meter, problems).
 //   Tools:    sanity presets, the test toggles, and the switches for the development log and the anonymous stats.
 internal sealed class DebugMenu : MonoBehaviour
 {
@@ -22,8 +21,8 @@ internal sealed class DebugMenu : MonoBehaviour
     private static readonly float[] SanityPresets = { 100f, 70f, 60f, 40f, 15f, 0f };
     private static readonly string[] StrengthNames = { "Current", "Uneasy", "Disturbed", "Breaking" };
     private static readonly string[] Tabs = { "Now", "Symptoms", "Log", "Tools" };
-    private static readonly string[] LogFilters = { "All", "Symptoms", "Chains", "Presence", "Meter", "Problems" };
-    private static readonly string[] LogKinds = { "", "symptom", "chain", "presence", "meter", "problem" };
+    private static readonly string[] LogFilters = { "All", "Symptoms", "Presence", "Meter", "Problems" };
+    private static readonly string[] LogKinds = { "", "symptom", "presence", "meter", "problem" };
 
     internal static bool IsOpen { get; private set; }
 
@@ -112,17 +111,33 @@ internal sealed class DebugMenu : MonoBehaviour
             {
                 state = "RUNNING: " + symptom.RunningState(player);
             }
-            else if (symptom is ArmedSymptom armed && armed.IsArmed)
+            else if (symptom is OpportunitySymptom opp && opp.DebugPending)
             {
-                string held = armed.HeldByNow;
-                state = Invariant($"ARMED {armed.ArmedFor:F0}/{armed.WaitLimit:F0}s{(held.Length > 0 ? ", held: " + held : "")}; {armed.MomentStatus(player)}");
+                state = $"TEST READY: {opp.MomentStatus(player)}";
+            }
+            else if (symptom is OpportunitySymptom showingOpp && showingOpp.IsShowing)
+            {
+                state = $"SHOWING: {showingOpp.MomentStatus(player)}";
             }
             else
             {
                 string reason = SanityDirector.NaturalCantPlayReason(symptom, player);
-                state = reason.Length > 0 ? "can't: " + reason
-                    : SanityMeter.Tier < symptom.MinTier ? $"ready, needs {symptom.MinTier}"
-                    : "ready";
+                if (reason.Length > 0)
+                {
+                    state = "can't: " + reason;
+                }
+                else if (SanityMeter.Tier < symptom.MinTier)
+                {
+                    state = $"ready, needs {symptom.MinTier}";
+                }
+                else if (symptom is OpportunitySymptom momentOpp)
+                {
+                    state = "moment: " + momentOpp.MomentStatus(player);
+                }
+                else
+                {
+                    state = "ready";
+                }
             }
             statuses[i] = Invariant($"{state} (recovery {symptom.Recovery * 100f:F0}%)");
             statusesShort[i] = Short(state, 44);
@@ -144,23 +159,17 @@ internal sealed class DebugMenu : MonoBehaviour
         nowLines.Add("#Director");
         nowLines.Add(Invariant($"chance {SanityDirector.ChancePerSecond:F3}/s, wave {(Waves.High ? "high x1.6" : "low x0.4")}, mood {DayMood.Name}{relax}"));
         nowLines.Add(Invariant($"last: {SanityDirector.LastSymptom}, {Ago(SanityDirector.SecondsSinceVisible)} since something showed, quiet {SanityDirector.QuietSeconds:F0}s"));
-        string chains = Chains.PendingSummary;
-        if (chains.Length > 0)
-        {
-            nowLines.Add("chain coming: " + chains);
-        }
 
-        // Armed and showing.
-        nowLines.Add("#Armed and showing");
+        // Active and opportunity symptoms.
+        nowLines.Add("#Active and opportunity");
         int lines = 0;
         foreach (Symptom symptom in SanityDirector.Symptoms)
         {
-            if (symptom is ArmedSymptom armed && (armed.IsArmed || armed.IsShowing))
+            if (symptom is OpportunitySymptom opp && (opp.DebugPending || opp.IsShowing))
             {
-                string held = armed.HeldByNow;
-                nowLines.Add(armed.IsArmed
-                    ? Invariant($"{armed.Name}: armed {armed.ArmedFor:F0}/{armed.WaitLimit:F0}s{(held.Length > 0 ? ", HELD by " + held : "")}. {armed.MomentStatus(player)}")
-                    : $"{armed.Name}: showing. {armed.MomentStatus(player)}");
+                nowLines.Add(opp.DebugPending
+                    ? $"{opp.Name}: test ready. {opp.MomentStatus(player)}"
+                    : $"{opp.Name}: showing. {opp.MomentStatus(player)}");
                 lines++;
             }
         }
@@ -199,6 +208,7 @@ internal sealed class DebugMenu : MonoBehaviour
 
         // World and what's loaded.
         nowLines.Add("#World and loaded");
+        nowLines.Add("network: " + SanityNet.DebugStatus);
         nowLines.Add(Invariant($"{Weather.Name} (out x{Weather.Outside:0.##} in x{Weather.Inside:0.##}), day x{DayLength.Factor:0.##} long{(DayLength.Measured ? "" : " (measuring)")}, phantom loudness {PhantomAudio.Closer:0.##}x closer"));
         nowLines.Add("mods seen: " + Telemetry.ModsSummary());
         string telemetry = !Plugin.TelemetryEnabled.Value ? "off"
@@ -278,7 +288,7 @@ internal sealed class DebugMenu : MonoBehaviour
         GUIStyle text = small!;
 
         string flags = (SanityMeter.Frozen ? " FROZEN" : "") + (SanityDirector.Paused ? " PAUSED" : "")
-            + (SanityDirector.IgnoreConditions ? " NO-CHECKS" : "") + (SanityDirector.ChainsAlways ? " CHAINS-ALWAYS" : "");
+            + (SanityDirector.IgnoreConditions ? " NO-CHECKS" : "");
         GUILayout.Label(Invariant($"Sanity {SanityMeter.Value:F1} {SanityMeter.Tier}   {SanityMeter.Rate:+0.00;-0.00}/s   fear {SanityMeter.Fear:F2}{flags}"), heading);
         tab = GUILayout.Toolbar(tab, Tabs);
 
@@ -310,7 +320,7 @@ internal sealed class DebugMenu : MonoBehaviour
     {
         foreach (string line in nowLines)
         {
-            if (line.StartsWith("#"))
+            if (line.StartsWith('#'))
             {
                 GUILayout.Label(line.Substring(1), heading);
             }
@@ -327,7 +337,7 @@ internal sealed class DebugMenu : MonoBehaviour
         GUILayout.Label("Fire at:", text, GUILayout.Width(48f));
         strength = GUILayout.Toolbar(strength, StrengthNames);
         GUILayout.EndHorizontal();
-        GUILayout.Label("Tick = allowed naturally (saved). Button = fire / arm now. Hover a line for all of it.", text);
+        GUILayout.Label("Tick = allowed naturally (saved). Button = fire / test-ready now. Hover a line for all of it.", text);
 
         for (int i = 0; i < SanityDirector.Symptoms.Count; i++)
         {
@@ -368,7 +378,7 @@ internal sealed class DebugMenu : MonoBehaviour
         for (int i = all.Count - 1; i >= 0; i--)
         {
             DebugLog.Entry entry = all[i];
-            if (kind.Length > 0 && entry.Kind != kind && !(kind == "symptom" && entry.Kind == "chain"))
+            if (kind.Length > 0 && entry.Kind != kind)
             {
                 continue;
             }
@@ -379,7 +389,7 @@ internal sealed class DebugMenu : MonoBehaviour
         {
             GUILayout.Label("Nothing yet.", text);
         }
-        GUILayout.Label("> played   + armed   -> chained follow-up   x dropped/failed   . detail   ! problem", text);
+        GUILayout.Label("> played   + held   x dropped/failed   . detail   ! problem", text);
     }
 
     private void DrawTools(GUIStyle text)
@@ -388,7 +398,7 @@ internal sealed class DebugMenu : MonoBehaviour
         GUILayout.BeginHorizontal();
         foreach (float preset in SanityPresets)
         {
-            if (GUILayout.Button(preset.ToString("0")))
+            if (GUILayout.Button(preset.ToString("0", System.Globalization.CultureInfo.InvariantCulture)))
             {
                 message = SanityMeter.DebugSetSanity(preset);
             }
@@ -401,8 +411,7 @@ internal sealed class DebugMenu : MonoBehaviour
         Toggle(ref SanityDirector.IgnoreGapsNatural, "Ignore gaps: natural rolls (recovery check, fear gap)", "gaps ignored (natural)", "gaps restored (natural)");
         Toggle(ref SanityDirector.IgnoreGapsForced, "Ignore gaps: F8 and buttons", "gaps ignored (forced)", "gaps restored (forced)");
         Toggle(ref SanityDirector.IgnoreConditions, "Ignore conditions: F8 and buttons skip every check (may look wrong)", "conditions ignored (forced)", "conditions restored (forced)");
-        Toggle(ref SanityDirector.ChainsAlways, "Chains always follow (every link rolls in)", "chains always", "chains by chance");
-        GUILayout.Label("Armed from a button: no 5 s gap or relax wait (tier still applies unless Ignore conditions).", text);
+        GUILayout.Label("Moment scares staged from a button trigger at the next matching moment without randomness.", text);
 
         GUILayout.Label("Logs and stats", heading);
         ConfigToggle(Plugin.TelemetryEnabled, "Detailed test log: a CSV on this computer, in the mod's folder (never sent)");

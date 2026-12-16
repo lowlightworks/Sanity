@@ -59,14 +59,6 @@ internal sealed class PhantomWalkieSymptom : Symptom
     private const float ReplyWatchSeconds = 20f;     // telemetry: did you answer on your walkie within this long
 
     private static bool playing;
-
-    // The one instance the director holds (the static coroutine reports chains through it).
-    private static PhantomWalkieSymptom? instance;
-
-    internal PhantomWalkieSymptom()
-    {
-        instance = this;
-    }
     private static bool deathStaticUsedToday;
 
     private readonly List<PlayerControllerB> senders = new List<PlayerControllerB>();
@@ -232,7 +224,7 @@ internal sealed class PhantomWalkieSymptom : Symptom
         float started = Time.time;
         try
         {
-            Click(walkie, walkie.startTransmissionSFX);
+            Click(walkie, walkie.startTransmissionSFX, isStart: true);
 
             // Each "for (t...)" below is a wait that stops early (with the reason in "ended") if the moment is gone.
             float wait = content switch
@@ -256,15 +248,27 @@ internal sealed class PhantomWalkieSymptom : Symptom
                     float next;
                     if (content == Content.Steps)
                     {
-                        Relay(walkie, FootstepClip(sender != null ? sender.currentFootstepSurfaceIndex : 0),
-                              Random.Range(OwnStepsMinDistance, OwnStepsMaxDistance), StepVolume);
+                        int surface = sender != null ? sender.currentFootstepSurfaceIndex : 0;
+                        AudioClip? clip = FootstepClip(surface, out int clipIndex);
+                        float dist = Random.Range(OwnStepsMinDistance, OwnStepsMaxDistance);
+                        float gain = Relay(walkie, clip, dist, StepVolume);
+                        if (gain > 0f && walkie.NetworkObject != null)
+                        {
+                            SpectatorSync.SendWalkieRelayStep(walkie.NetworkObjectId, surface, clipIndex, gain);
+                        }
                         next = WalkInterval + Random.Range(-WalkJitter, WalkJitter);
                     }
                     else
                     {
-                        AudioClip? clip = clips != null && clips.Length > 0 ? clips[Random.Range(0, clips.Length)] : null;
-                        Relay(walkie, clip, Random.Range(FaintMinDistance, FaintMaxDistance),
-                              sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f);
+                        int clipIndex = clips != null && clips.Length > 0 ? Random.Range(0, clips.Length) : 0;
+                        AudioClip? clip = clips != null && clips.Length > 0 ? clips[clipIndex] : null;
+                        float dist = Random.Range(FaintMinDistance, FaintMaxDistance);
+                        float vol = sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f;
+                        float gain = Relay(walkie, clip, dist, vol);
+                        if (gain > 0f && sound != null && walkie.NetworkObject != null)
+                        {
+                            SpectatorSync.SendWalkieRelayMonster(walkie.NetworkObjectId, sound, clipIndex, gain);
+                        }
                         next = sound != null ? Random.Range(sound.MinGap, sound.MaxGap) : 1f;
                         if (sound != null && sound.GapAfterClip && clip != null)
                         {
@@ -283,11 +287,17 @@ internal sealed class PhantomWalkieSymptom : Symptom
             }
             else if (ended.Length == 0 && content == Content.Close)
             {
-                AudioClip? clip = clips != null && clips.Length > 0 ? clips[Random.Range(0, clips.Length)] : null;
+                int clipIndex = clips != null && clips.Length > 0 ? Random.Range(0, clips.Length) : 0;
+                AudioClip? clip = clips != null && clips.Length > 0 ? clips[clipIndex] : null;
                 if (clip != null)
                 {
-                    Relay(walkie, clip, Random.Range(CloseMinDistance, CloseMaxDistance),
-                          sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f);
+                    float dist = Random.Range(CloseMinDistance, CloseMaxDistance);
+                    float vol = sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f;
+                    float gain = Relay(walkie, clip, dist, vol);
+                    if (gain > 0f && sound != null && walkie.NetworkObject != null)
+                    {
+                        SpectatorSync.SendWalkieRelayMonster(walkie.NetworkObjectId, sound, clipIndex, gain);
+                    }
                     wait = Mathf.Min(Random.Range(CutMinSeconds, CutMaxSeconds), clip.length);
                     for (float t = 0f; t < wait && ended.Length == 0; t += Time.deltaTime)
                     {
@@ -297,17 +307,21 @@ internal sealed class PhantomWalkieSymptom : Symptom
                     if (ended.Length == 0 && walkie.target != null)
                     {
                         walkie.target.Stop();   // cut off mid-sound, as when the sender lets go
+                        if (walkie.NetworkObject != null)
+                        {
+                            SpectatorSync.SendWalkieStop(walkie.NetworkObjectId);
+                        }
                     }
                 }
             }
             else if (ended.Length == 0 && content == Content.DeathStatic && walkie.playerDieOnWalkieTalkieSFX != null)
             {
                 walkie.thisAudio.PlayOneShot(walkie.playerDieOnWalkieTalkieSFX);
-                SanityDirector.Peak("death static");
-                if (instance != null)
+                if (walkie.NetworkObject != null)
                 {
-                    Chains.Trigger(instance, "death static");
+                    SpectatorSync.SendWalkieStatic(walkie.NetworkObjectId);
                 }
+                SanityDirector.Peak("death static");
                 wait = Random.Range(AfterStaticMin, AfterStaticMax);
                 for (float t = 0f; t < wait && ended.Length == 0; t += Time.deltaTime)
                 {
@@ -319,7 +333,7 @@ internal sealed class PhantomWalkieSymptom : Symptom
             // The release click, only if the walkie is still on you and on, and nobody really started talking.
             if (ended.Length == 0 && walkie != null)
             {
-                Click(walkie, walkie.stopTransmissionSFX);
+                Click(walkie, walkie.stopTransmissionSFX, isStart: false);
                 clickedOff = true;
                 ended = "finished";
             }
@@ -384,26 +398,35 @@ internal sealed class PhantomWalkieSymptom : Symptom
         return "";
     }
 
-    private static void Click(WalkieTalkie walkie, AudioClip[] clips)
+    private static void Click(WalkieTalkie walkie, AudioClip[] clips, bool isStart)
     {
-        AudioClip clip = clips[Random.Range(0, clips.Length)];
+        int clipIndex = Random.Range(0, clips.Length);
+        AudioClip clip = clips[clipIndex];
         if (clip == null || walkie.thisAudio == null)
         {
             return;
         }
-        walkie.thisAudio.pitch = Random.Range(ClickMinPitch, ClickMaxPitch);
-        walkie.thisAudio.PlayOneShot(clip, Random.Range(ClickMinVolume, ClickMaxVolume));
+        float pitch = Random.Range(ClickMinPitch, ClickMaxPitch);
+        float volume = Random.Range(ClickMinVolume, ClickMaxVolume);
+        walkie.thisAudio.pitch = pitch;
+        walkie.thisAudio.PlayOneShot(clip, volume);
+        if (walkie.NetworkObject != null)
+        {
+            SpectatorSync.SendWalkieClick(walkie.NetworkObjectId, isStart, clipIndex, pitch, volume);
+        }
     }
 
     // A sound heard through the walkie, at the game's relay volume for a source this far from the sender's walkie.
-    private static void Relay(WalkieTalkie walkie, AudioClip? clip, float distance, float volume)
+    private static float Relay(WalkieTalkie walkie, AudioClip? clip, float distance, float volume)
     {
         if (clip == null || walkie.target == null)
         {
-            return;
+            return 0f;
         }
         float relay = Mathf.Lerp(RelayMaxVolume, 0f, distance / (RelayRange + 3f));
-        walkie.target.PlayOneShot(clip, relay * volume);
+        float gain = relay * volume;
+        walkie.target.PlayOneShot(clip, gain);
+        return gain;
     }
 
     // ---- Lookups ----
@@ -447,7 +470,9 @@ internal sealed class PhantomWalkieSymptom : Symptom
         senders.Clear();
         int carrying = 0;
         int walls = startOfRound.collidersAndRoomMask;
-        Vector3 eye = player.gameplayCamera.transform.position;
+        Vector3 eye = player.gameplayCamera != null
+            ? player.gameplayCamera.transform.position
+            : player.transform.position + Vector3.up * 1.6f;
         foreach (WalkieTalkie walkie in WalkieTalkie.allWalkieTalkies)
         {
             PlayerControllerB? other = walkie != null && walkie.isBeingUsed ? walkie.playerHeldBy : null;
@@ -577,8 +602,9 @@ internal sealed class PhantomWalkieSymptom : Symptom
         monsters.Add(new KeyValuePair<MonsterEntry, EnemyAI>(entry, example));
     }
 
-    private static AudioClip? FootstepClip(int surface)
+    private static AudioClip? FootstepClip(int surface, out int clipIndex)
     {
+        clipIndex = 0;
         StartOfRound startOfRound = StartOfRound.Instance;
         if (startOfRound == null || startOfRound.footstepSurfaces == null || startOfRound.footstepSurfaces.Length == 0)
         {
@@ -589,7 +615,12 @@ internal sealed class PhantomWalkieSymptom : Symptom
             surface = 0;
         }
         AudioClip[]? clips = startOfRound.footstepSurfaces[surface]?.clips;
-        return clips != null && clips.Length > 0 ? clips[Random.Range(0, clips.Length)] : null;
+        if (clips == null || clips.Length == 0)
+        {
+            return null;
+        }
+        clipIndex = Random.Range(0, clips.Length);
+        return clips[clipIndex];
     }
 
     private static string SurfaceName(StartOfRound startOfRound, int surface)

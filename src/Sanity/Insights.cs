@@ -71,7 +71,7 @@ internal static class Insights
         alive += dt;
         lastFraction = SanityMeter.DayFraction;
 
-        float yaw = player.gameplayCamera.transform.eulerAngles.y;
+        float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
         float turn = hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
         lastYaw = yaw;
         hasYaw = true;
@@ -149,7 +149,9 @@ internal static class Insights
         }
         if (!isInside && wasInside && tripStart >= 0f)
         {
-            float length = alive - tripStart;
+            float length = SanityMeter.LastCompletedInsideTripSeconds > 0f
+                ? SanityMeter.LastCompletedInsideTripSeconds
+                : alive - tripStart;
             TripLengths.Add(length);
             if (length >= Symptoms.LostTimeSymptom.MinInsideSeconds && !isShip)
             {

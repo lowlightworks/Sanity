@@ -15,7 +15,7 @@ internal static class PhantomPlacement
     // Where the player is looking, along the ground (falls back to where the body faces).
     internal static Vector3 LookDirection(PlayerControllerB player)
     {
-        Vector3 forward = Flat(player.gameplayCamera.transform.forward);
+        Vector3 forward = player.gameplayCamera != null ? Flat(player.gameplayCamera.transform.forward) : Vector3.zero;
         return forward != Vector3.zero ? forward : Flat(player.transform.forward);
     }
 
@@ -92,7 +92,7 @@ internal static class PhantomPlacement
     // For telemetry: roughly where a point is, relative to where you were looking.
     internal static string Side(PlayerControllerB player, Vector3 position)
     {
-        float angle = Vector3.SignedAngle(Flat(player.gameplayCamera.transform.forward),
+        float angle = Vector3.SignedAngle(LookDirection(player),
                                           Flat(position - player.transform.position), Vector3.up);
         if (Mathf.Abs(angle) > 150f)
         {

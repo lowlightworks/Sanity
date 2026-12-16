@@ -1,18 +1,21 @@
-﻿using BepInEx;
+﻿using System.Collections;
+using System.Linq;
+using System.Reflection;
+using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
-using System.Linq;
 
 namespace Sanity;
 
 // Where to start reading:
 //   SanityMeter      the hidden meter: what drains it and what brings it back (with SanityReliefs, LootRecovery,
 //                    Weather, DayLength).
-//   SanityDirector   decides when a symptom happens and which one (with DirectorLayers: waves, moods, chains;
+//   SanityDirector   decides when a symptom happens and which one (with DirectorLayers: waves and moods;
 //                    SprintHold: sounds that wait while you sprint).
-//   Symptoms/        one file per symptom; Symptom.cs is the shared template, ArmedSymptom.cs the "wait for the
-//                    right moment" kind. PhantomAudio plays their sounds.
+//   Symptoms/        one file per symptom; Symptom.cs is the shared template, OpportunitySymptom.cs the "wait for
+//                    the right moment" kind. PhantomAudio plays their sounds.
+//   SanityNet, SpectatorSync: optional dead-player spectating sync over NGO (zero traffic when all alive).
 //   Patches/         hooks into the game's own code (HarmonyX); Compat/ is for optional mods. Safety keeps every
 //                    hook from breaking the game.
 //   Telemetry, Reactions, Insights, EligibilityLog, InputWatch, Diagnostics: the recording behind the development
@@ -28,6 +31,8 @@ namespace Sanity;
 [BepInDependency(Compat.GeneralImprovementsCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
 public partial class Plugin : BaseUnityPlugin
 {
+    private const int CurrentConfigVersion = 1;
+
     internal static ManualLogSource Log { get; private set; } = null!;
     internal static ConfigEntry<bool> ModEnabled { get; private set; } = null!;
     internal static ConfigEntry<bool> ShowReadout { get; private set; } = null!;
@@ -37,6 +42,7 @@ public partial class Plugin : BaseUnityPlugin
     internal static ConfigEntry<bool> ShowPresence { get; private set; } = null!;
     internal static ConfigEntry<float> DrainMultiplier { get; private set; } = null!;
     internal static ConfigEntry<float> RecoveryMultiplier { get; private set; } = null!;
+    internal static ConfigEntry<float> ScareFrequency { get; private set; } = null!;
 
     /// <summary>
     /// The version plus the commit it was built from, e.g. "0.0.1+f12bc59", so dev builds can be told apart.
@@ -83,6 +89,16 @@ public partial class Plugin : BaseUnityPlugin
                 "Scales how fast sanity recovers. 2 = twice as fast, 0.5 = half as fast.",
                 new AcceptableValueRange<float>(0f, 5f)));
 
+        ScareFrequency = Config.Bind(
+            "Tuning",
+            "ScareFrequency",
+            1f,
+            new ConfigDescription(
+                "Scales how often symptoms happen once sanity drops. 0.5 = half as often, 2 = twice as often, 0 = no natural symptoms (sanity still moves).",
+                new AcceptableValueRange<float>(0f, 3f)));
+        ScareFrequency.SettingChanged += (_, _) =>
+            Telemetry.Event("SCARE_FREQUENCY", ScareFrequency.Value, $"scare frequency set to {ScareFrequency.Value:0.##}");
+
         ShowReadout = Config.Bind(
             "Debug",
             "ShowSanityReadout",
@@ -128,6 +144,13 @@ public partial class Plugin : BaseUnityPlugin
         SanityDirector.BindConfig(Config);
         Weather.BindConfig(Config);
 
+        ConfigEntry<int> configVersion = Config.Bind(
+            "Internal",
+            "ConfigVersion",
+            0,
+            "Internal version used to reset tuning defaults cleanly on major updates. Leave as is.");
+        MigrateConfig(configVersion);
+
         // Each patch class on its own (what PatchAll does, one class at a time), so one that can't apply (say, a game
         // update renamed its method) is logged once and the rest still work.
         Harmony harmony = new Harmony(Id);
@@ -151,5 +174,62 @@ public partial class Plugin : BaseUnityPlugin
         StatsUploader.Create();   // sends any waiting stats in the background (only if sharing is on)
 
         Log.LogInfo($"Plugin {Name} {BuildVersion} is loaded!");
+    }
+
+    // One-time clean reset when upgrading from older versions so tuned defaults take effect (keeps ShareAnonymousStats).
+    private void MigrateConfig(ConfigEntry<int> configVersion)
+    {
+        if (configVersion.Value >= CurrentConfigVersion)
+        {
+            return;
+        }
+
+        bool hadCustomSettings = false;
+        foreach (System.Collections.Generic.KeyValuePair<ConfigDefinition, ConfigEntryBase> pair in Config)
+        {
+            ConfigEntryBase entry = pair.Value;
+            if (entry == configVersion || entry == ShareStats)
+            {
+                continue;
+            }
+            if (!Equals(entry.BoxedValue, entry.DefaultValue))
+            {
+                hadCustomSettings = true;
+                break;
+            }
+        }
+
+        bool keepShareStats = ShareStats.Value;
+        Config.SaveOnConfigSet = false;
+        try
+        {
+            foreach (System.Collections.Generic.KeyValuePair<ConfigDefinition, ConfigEntryBase> pair in Config)
+            {
+                ConfigEntryBase entry = pair.Value;
+                if (entry == configVersion || entry == ShareStats)
+                {
+                    continue;
+                }
+                entry.BoxedValue = entry.DefaultValue;
+            }
+            ShareStats.Value = keepShareStats;
+            configVersion.Value = CurrentConfigVersion;
+
+            PropertyInfo? orphanedProp = typeof(ConfigFile).GetProperty("OrphanedEntries", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (orphanedProp != null && orphanedProp.GetValue(Config) is IDictionary orphaned)
+            {
+                orphaned.Clear();
+            }
+        }
+        finally
+        {
+            Config.SaveOnConfigSet = true;
+            Config.Save();
+        }
+
+        if (hadCustomSettings)
+        {
+            Log.LogInfo("Reset Sanity config to 0.1.0 defaults so the new tuning takes effect (kept ShareAnonymousStats).");
+        }
     }
 }

@@ -5,14 +5,14 @@ using static System.FormattableString;
 
 namespace Sanity.Symptoms;
 
-// A door that's locked, once. Armed by the director; it fires the first time you look at a closed, unlocked door
-// (inside the facility, Uneasy or lower), and that door was ALREADY locked when your cursor reached it.
+// A door that's locked, once. Opportunity symptom: stages an unseen eligible closed door ahead of your cursor as you
+// approach, and fires the moment you look at or bump into it, so it was ALREADY locked when your cursor reached it.
+// If you walk past without looking at it, nothing happens and zero pacing turns are wasted.
 //
-// Pre-locking: while it's armed and free to fire, every eligible closed door around you (within 8 m, or your reach
-// + 4 m) reads as locked ahead of time, so the first thing you see is "Locked", never an "Open" that turns "Locked"
-// while you look. The first one you look at (or bump into) is the one; every other door goes back to normal at once.
+// Pre-locking: when an unseen closed door comes within 8 m (or reach + 4 m), it gets one weighted roll per approach.
+// If it wins, that door (or double-door pair) reads as locked ahead of time. Walking away restores it silently.
 // A door you saw unlocked in the last 10 s is never pre-locked (no flip in front of you), and nothing is pre-locked
-// while it's held back (tier, the 5 s gap, a relax window), fear is high or a monster is near.
+// while held back (cooldown, tier, relax window), fear is high, or a monster is near.
 //
 // Showing: its triggers get what the game's own LockDoor gives a locked door, and the door reads as locked inside the
 // game's own door code (its Update, its lock-interaction and touch handlers; patched in DoorPatch). So the game and
@@ -34,13 +34,14 @@ namespace Sanity.Symptoms;
 // Double doors are one group, found in both directions (a half that names the other as its twin, or is named by it):
 // every half locks, the cursor can move between them, and a key, a pick or looking away from all of them ends it for
 // all of them.
-internal sealed class FakeLockedDoorSymptom : ArmedSymptom
+internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
 {
     private const float HighFear = 0.4f;               // the game's own "high fear" line
     private const float MonsterClearRadius = 10f;
     private const float RecentUseSeconds = 30f;        // closed and untouched for 30 s
     private const float PreLockRadius = 8f;            // doors this close (or your reach + 4 m) read as locked ahead
     private const float PreLockRefreshSeconds = 0.1f;
+    private const float DoorRecheckSeconds = 120f;     // don't re-roll the same door over and over
     private const float SeenNormalSeconds = 10f;       // a door you saw unlocked this recently is never pre-locked
     private const float LookAwaySeconds = 0.2f;        // cursor off the door this long: back to normal
     private const float KeyReach = 3f;                 // the game's key reach and layers (KeyItem.ItemActivate)
@@ -75,11 +76,12 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
         internal float TimeToHold;
     }
 
-    // Doors reading as locked ahead of your look (not fired yet), when you last saw each door unlocked, and a
-    // pre-locked door you bumped into (it fires on the next frame).
+    // Doors reading as locked ahead of your look (not fired yet), when you last saw each door unlocked, per-door
+    // attempt cooldown, and a pre-locked door you bumped into (it fires on the next frame).
     private static readonly HashSet<DoorLock> PreLocked = new HashSet<DoorLock>();
     private static readonly List<DoorLock> PreLockedScratch = new List<DoorLock>();
     private static readonly Dictionary<DoorLock, float> SeenNormal = new Dictionary<DoorLock, float>();
+    private static readonly Dictionary<DoorLock, float> CheckedDoors = new Dictionary<DoorLock, float>();
     private static float nextPreLockRefresh;
     private static DoorLock? touchedPreLocked;
 
@@ -95,9 +97,6 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
     private static DoorLock? lastDoor;
     private static float lastEnded = -9999f;
 
-    // Near misses are counted once per hovered trigger, not every frame.
-    private static InteractTrigger? lastMissTrigger;
-
     // The level's doors, found once in a while.
     private static DoorLock[] doors = System.Array.Empty<DoorLock>();
     private static float doorsFoundAt = -9999f;
@@ -110,22 +109,15 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    internal override float BaseWeight => 1.6f;
+    internal override float OpportunityChance => 0.14f;
 
-    // A bit less at Uneasy (the same as the flicker, the other armed sight symptom there), so it doesn't push out the
-    // sounds that make up most of Uneasy.
-    internal override float WeightAt(SanityTier tier) => tier == SanityTier.Uneasy ? 1f : BaseWeight;
-
-    internal override float RecoverySeconds => 300f;
-
-    // Waits up to 6 min (shorter waits mostly ran out on open doors).
-    protected override float ExpireSeconds => 360f;
+    internal override float RecoverySeconds => 420f;
 
     internal override string Waits => "a closed door you look at";
 
     protected override bool Showing => ShownGroup.Count > 0;
 
-    protected override string CantArmReason(PlayerControllerB player)
+    protected override string CantTriggerReason(PlayerControllerB player)
     {
         if (StartOfRound.Instance == null || RoundManager.Instance == null)
         {
@@ -138,61 +130,51 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
         return "";
     }
 
+    protected override void OnDebugArmed()
+    {
+        CheckedDoors.Clear();
+    }
+
     internal override string MomentStatus(PlayerControllerB player)
     {
         return ShownGroup.Count > 0 ? "showing a locked door"
-            : PreLocked.Count > 0 ? Invariant($"{PreLocked.Count} doors near you read as locked: look at one")
+            : PreLocked.Count > 0 ? Invariant($"{PreLocked.Count} door(s) staged as locked: look at it")
             : !player.isInsideFactory ? "not inside"
-            : "no door pre-locked (none eligible within 8 m, or held back)";
-    }
-
-    // Fires when the door you look at (or bumped into) is one of the pre-locked ones: it read as locked from the first
-    // frame. Any other door you look at is a near miss, with why it wasn't pre-locked.
-    protected override bool TryFire(PlayerControllerB player, SanityTier tier)
-    {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        InteractTrigger? trigger = player.hoveringOverTrigger;
-        DoorLock? touched = touchedPreLocked;
-        touchedPreLocked = null;
-        if (startOfRound == null || !player.isInsideFactory)
-        {
-            lastMissTrigger = null;
-            return false;
-        }
-
-        DoorLock? door = touched != null && PreLocked.Contains(touched) ? touched : trigger != null ? DoorOf(trigger) : null;
-        if (door == null)
-        {
-            lastMissTrigger = null;
-            return false;
-        }
-
-        if (!PreLocked.Contains(door))
-        {
-            if (trigger != null && trigger != lastMissTrigger)
-            {
-                string miss = Assess(player, trigger);
-                Miss(miss.Length > 0 ? miss : "seen unlocked");
-                lastMissTrigger = trigger;
-            }
-            return false;
-        }
-
-        int around = PreLocked.Count;
-        GroupOf(door, Group);
-        Show(door, Group, player);
-        float distance = Vector3.Distance(player.transform.position, door.transform.position);
-        Vector3 through = PhantomPlacement.Flat(door.transform.position - player.transform.position);
-        Chains.Trigger(this, "shown", door.transform.position + through * 1.5f, through);
-        Telemetry.Event("FAKE_DOOR", distance, Invariant(
-            $"{door.gameObject.name} {distance:F1}m shows \"{LockedText(player)}\"{(ShownGroup.Count > 1 ? " (double door)" : "")} holding {HeldName(player)}, {(touched != null ? "bumped into" : "looked at")}, {around} doors were pre-locked"));
-        return true;
+            : "ready inside (waits for an unseen closed door)";
     }
 
     protected override void WatchAlways(PlayerControllerB player)
     {
         NoteSeenNormal(player);
         WatchShown(player);
+    }
+
+    protected override void WatchMoment(PlayerControllerB player)
+    {
+        StartOfRound startOfRound = StartOfRound.Instance;
+        if (PreLocked.Count > 0 && startOfRound != null && player.isInsideFactory && CanAttempt(player))
+        {
+            InteractTrigger? trigger = player.hoveringOverTrigger;
+            DoorLock? touched = touchedPreLocked;
+            touchedPreLocked = null;
+            DoorLock? door = touched != null && PreLocked.Contains(touched) ? touched : trigger != null ? DoorOf(trigger) : null;
+            if (door != null && PreLocked.Contains(door))
+            {
+                int around = PreLocked.Count;
+                GroupOf(door, Group);
+                Show(door, Group, player);
+                float distance = Vector3.Distance(player.transform.position, door.transform.position);
+                Telemetry.Event("FAKE_DOOR", distance, Invariant(
+                    $"{door.gameObject.name} {distance:F1}m shows \"{LockedText(player)}\"{(ShownGroup.Count > 1 ? " (double door)" : "")} holding {HeldName(player)}, {(touched != null ? "bumped into" : "looked at")}, {around} doors were pre-locked"));
+                CommitMoment(player);
+                return;
+            }
+        }
+        else
+        {
+            touchedPreLocked = null;
+        }
+
         WatchPreLocked(player);
     }
 
@@ -216,11 +198,11 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
         }
     }
 
-    // Pre-locking: while armed and free to fire, the eligible doors around you read as locked ahead of your look.
+    // Pre-locking: stage at most one unseen eligible door group near you when the opportunity roll passes.
     private void WatchPreLocked(PlayerControllerB player)
     {
         StartOfRound startOfRound = StartOfRound.Instance;
-        bool allowed = IsArmed && HeldBy.Length == 0 && ShownGroup.Count == 0 && startOfRound != null
+        bool allowed = CanAttempt(player) && ShownGroup.Count == 0 && startOfRound != null
             && SanityMeter.OnMoon && !player.isPlayerDead && player.isInsideFactory
             && startOfRound.fearLevel < HighFear && !MonsterNear(player);
         if (!allowed)
@@ -236,42 +218,82 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
 
         float radius = Mathf.Max(PreLockRadius, player.grabDistance + 4f);
         Vector3 here = player.transform.position;
+
+        // Keep an already-staged door group until you move out of range or it stops being eligible.
+        if (PreLocked.Count > 0)
+        {
+            DoorLock? staged = null;
+            foreach (DoorLock half in PreLocked)
+            {
+                if (half != null)
+                {
+                    staged = half;
+                    break;
+                }
+            }
+            if (staged == null)
+            {
+                ReleasePreLocked();
+                return;
+            }
+            GroupOf(staged, Group);
+            bool near = false, eligible = true;
+            foreach (DoorLock half in Group)
+            {
+                near |= half != null && Vector3.Distance(here, half.transform.position) <= radius;
+                eligible &= half != null && Lockable(half) && !WasLocked.Contains(half) && !UsedRecently(half)
+                            && !half.hauntedDoor && !(SeenNormal.TryGetValue(half, out float seen) && Time.time - seen < SeenNormalSeconds);
+            }
+            if (!near || !eligible)
+            {
+                ReleasePreLocked();
+            }
+            return;
+        }
+
         InteractTrigger? hovered = player.hoveringOverTrigger;
         string text = LockedText(player);
         foreach (DoorLock door in Doors())
         {
-            if (door == null)
+            if (door == null || PreLocked.Contains(door))
             {
                 continue;
             }
             GroupOf(door, Group);
-            bool near = false, eligible = true, hoveredNow = false;
+            bool near = false, eligible = true, hoveredNow = false, recentlyChecked = false;
             foreach (DoorLock half in Group)
             {
                 near |= half != null && Vector3.Distance(here, half.transform.position) <= radius;
                 eligible &= half != null && Lockable(half) && !WasLocked.Contains(half) && !UsedRecently(half)
                             && !half.hauntedDoor && !(SeenNormal.TryGetValue(half, out float seen) && Time.time - seen < SeenNormalSeconds);
                 hoveredNow |= half != null && hovered != null && (half.doorTrigger == hovered || half.doorTriggerB == hovered);
+                recentlyChecked |= half != null && CheckedDoors.TryGetValue(half, out float checkedTime) && Time.time - checkedTime < DoorRecheckSeconds;
             }
-            if (PreLocked.Contains(door))
+            if (!near || !eligible || hoveredNow || (!DebugPending && recentlyChecked))
             {
-                if (!near || !eligible)
+                continue;
+            }
+            foreach (DoorLock half in Group)
+            {
+                if (half != null)
                 {
-                    foreach (DoorLock half in Group)
-                    {
-                        Unchange(half);
-                    }
+                    CheckedDoors[half] = Time.time;
                 }
             }
-            else if (near && eligible && !hoveredNow)
+            if (!RollMoment())
             {
-                foreach (DoorLock half in Group)
+                continue;
+            }
+            foreach (DoorLock half in Group)
+            {
+                if (half != null)
                 {
                     Change(half, half.doorTrigger, text);
                     Change(half, half.doorTriggerB, text);
                     PreLocked.Add(half);
                 }
             }
+            break;
         }
     }
 
@@ -357,6 +379,7 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
     {
         ReleasePreLocked();
         SeenNormal.Clear();
+        CheckedDoors.Clear();
         touchedPreLocked = null;
         LastUsed.Clear();
         WasLocked.Clear();
@@ -364,11 +387,10 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
         doors = System.Array.Empty<DoorLock>();
         doorsFoundAt = -9999f;
         lastDoor = null;
-        lastMissTrigger = null;
     }
 
-    // Telemetry (opportunities): would a fake lock fire on this hovered trigger right now, armed or not?
-    // "" = yes; "not a door" when it isn't one; otherwise what would stop it (same rules as TryFire).
+    // Telemetry (opportunities): would a fake lock trigger on this hovered trigger right now?
+    // "" = yes; "not a door" when it isn't one; otherwise what would stop it.
     private static readonly List<DoorLock> AssessGroup = new List<DoorLock>();
 
     internal static string Assess(PlayerControllerB player, InteractTrigger trigger)
@@ -484,6 +506,10 @@ internal sealed class FakeLockedDoorSymptom : ArmedSymptom
             return false;
         }
 
+        if (player.gameplayCamera == null)
+        {
+            return false;
+        }
         // The same ray the game's key uses.
         Transform eye = player.gameplayCamera.transform;
         if (!Physics.Raycast(new Ray(eye.position, eye.forward), out RaycastHit hit, KeyReach, KeyLayers))

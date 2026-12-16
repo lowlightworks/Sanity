@@ -98,14 +98,6 @@ internal sealed class PhantomStepsSymptom : Symptom
 
     private static int previousClip = -1;
 
-    // The one instance the director holds (chains and the static coroutines report through it).
-    private static PhantomStepsSymptom? instance;
-
-    internal PhantomStepsSymptom()
-    {
-        instance = this;
-    }
-
     private enum Mode
     {
         Pass,
@@ -454,10 +446,9 @@ internal sealed class PhantomStepsSymptom : Symptom
             if (ended.Length == 0)
             {
                 ended = "reached you";
-                if (mode == "rush" && instance != null)
+                if (mode == "rush")
                 {
                     SanityDirector.Peak("a rush reached you");
-                    Chains.Trigger(instance, "reached you");
                 }
             }
             yield return new WaitForSeconds(0.6f);
@@ -484,10 +475,13 @@ internal sealed class PhantomStepsSymptom : Symptom
         previousClip = index;
 
         source.transform.position = position;
-        source.pitch = Random.Range(MinPitch, MaxPitch);
+        float pitch = Random.Range(MinPitch, MaxPitch);
+        float volume = sprinting ? SprintVolume : WalkVolume;
+        source.pitch = pitch;
         if (clips[index] != null)
         {
-            source.PlayOneShot(clips[index], sprinting ? SprintVolume : WalkVolume);
+            source.PlayOneShot(clips[index], volume);
+            SpectatorSync.SendHumanStep(position, surface, sprinting, index, pitch, volume);
         }
     }
 
@@ -664,14 +658,18 @@ internal sealed class PhantomStepsSymptom : Symptom
     // One monster footstep, played the way the catalog copies it from the monster.
     internal static void PlayMonsterStep(AudioSource source, Vector3 position, MonsterSound feet, AudioClip[] clips)
     {
-        AudioClip clip = clips[Random.Range(0, clips.Length)];
+        int index = Random.Range(0, clips.Length);
+        AudioClip clip = clips[index];
         if (clip == null)
         {
             return;
         }
+        float pitch = Random.Range(feet.MinPitch, feet.MaxPitch);
+        float volume = Random.Range(feet.MinVolume, feet.MaxVolume);
         source.transform.position = position;
-        source.pitch = Random.Range(feet.MinPitch, feet.MaxPitch);
-        source.PlayOneShot(clip, Random.Range(feet.MinVolume, feet.MaxVolume));
+        source.pitch = pitch;
+        source.PlayOneShot(clip, volume);
+        SpectatorSync.SendMonsterSound(feet, index, position, pitch, volume, 1f);
     }
 
     // ---- Lookups ----

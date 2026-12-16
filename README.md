@@ -16,8 +16,8 @@ sign-in. Stories, ideas and questions go in [Discussions](https://github.com/low
 
 ## ⚠️ Disclaimer
 
-- **Made with AI.** The code was written by an AI coding assistant (Claude Opus 5.5, by Anthropic), and the design
-  was worked out with its help. The direction and decisions come from a human side with limited programming
+- **Made with AI.** The code was written with AI coding assistants (Claude by Anthropic and Gemini by Google), and the design
+  was worked out with their help. The direction and decisions come from a human side with limited programming
   knowledge.
 - **No code review yet**, and **limited playtesting** (a handful of sessions, one small group, one modpack).
 - **It's early.** Balance will change between versions.
@@ -37,10 +37,15 @@ without breaking anything. (The license says it's provided "as is", without warr
 
 ## Multiplayer
 
-**Only you need it.** Everyone who has the mod gets their own meter and their own scares; players without it (and
-the host) are fine, and versions don't need to match. It all happens on your screen, so your crew can't confirm a
-thing. Two tiny exceptions: a key you use on a door that "won't open" really is used up, and your crew won't see you
-flinch from a hit that never happened (your character may look stuck for a moment).
+Sanity works even if not everyone in the lobby has it. If the host or teammates don't have the mod, your own
+hallucinations still run normally on your screen and multiplayer features stay off.
+
+When the host and teammates also have Sanity installed, multiplayer features turn on automatically:
+- **Dead-player spectating:** when you die and spectate a teammate, you hear and see what they're hallucinating
+  (monster sounds, footsteps, light flickers, the Presence, vanishing items, walkie clicks, fake hits, and lost
+  time).
+- Two small quirks to know: using a key on a fake locked door really does use up the key, and living teammates
+  won't see you flinch from a fake hit.
 
 ## Install
 
@@ -56,6 +61,7 @@ In-game with LethalConfig (optional), or in `BepInEx/config/Lowlight.Sanity.cfg`
 | EnableMod | on | Master switch. |
 | Symptoms / each symptom | on | Turn individual symptoms off. |
 | DrainMultiplier / RecoveryMultiplier | 1 | How fast sanity drops / comes back. |
+| ScareFrequency | 1 | How often symptoms happen once sanity drops. |
 | PhantomLoudness | 1 | How loud phantom steps and sounds are. |
 | ShareAnonymousStats | on | Send anonymous stats (see [below](#anonymous-stats)). |
 | Testing tools | off | For testers and modders: readout, debug keys, a detailed local log. |
@@ -82,9 +88,9 @@ the mod's author can see. It contains numbers and game content names only:
 | The day | moon, interior, weather (with the mod they come from, if modded), day length, players in the lobby, whether you were the host, how the day ended, how many teammates were still alive |
 | Sanity | time spent in each sanity level, how often it changed, the lowest point, the ways it came back up |
 | Where you spent the day | seconds inside / outside / in the ship, alone or with someone; in fear; in the evening; sprinting; dead; your trips inside |
-| Symptoms | for each one: how often it was picked, played, waited, or didn't happen, and why it couldn't play; the day's mood; how often one symptom led to another |
-| Reactions | how often players turned, stopped, sprinted or scanned after a symptom, compared with random quiet moments |
-| Phantom sounds and hits | which monster, inside or outside, the type of ground, and whether you turned toward it or stopped; for hits, what it imitated and the health it showed as lost |
+| Symptoms | for each one: how often it was picked, played (by sanity tier and inside / outside / ship), held while sprinting, or didn't happen, and why it couldn't play; the day's mood |
+| Reactions | how often players turned, stopped, sprinted or scanned after a symptom (with inside / outside / ship counts), compared with random quiet moments split by place (inside / outside / ship / calm) |
+| Phantom sounds and hits | which monster, whether it was recently detected or from the general pool, pool size, recent-danger jumpiness, inside or outside, the type of ground, and whether you turned toward it or stopped; for hits, what it imitated and the health it showed as lost |
 | The real game | which monsters were on the moon (with their mod, if modded), real scares, damage taken, cause of death, revives, loot brought back, when the apparatus was pulled |
 | Settings | the mod's multipliers, any symptoms you switched off, whether its debug tools were used, whether a few compatibility-relevant mods and test tools (like Imperium) are installed |
 | Performance | average and lowest frame rate |

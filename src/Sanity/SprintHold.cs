@@ -98,10 +98,12 @@ internal static class SprintHold
         waiting = null;
     }
 
+    // If it was turned down or couldn't play, drop it for today's stats; if it plays, reset dip, tension, and recency.
     private static void Drop(string why)
     {
         if (waiting != null)
         {
+            DayStats.NoteSymptomDropped(waiting.ConfigKey);
             Telemetry.Event("SYMPTOM_DROPPED", waited, $"{waiting.Name} held while you sprinted, never played: {why}");
         }
         waiting = null;

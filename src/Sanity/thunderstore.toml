@@ -41,4 +41,4 @@ communities = [ "lethal-company", ]
 [publish.categories]
 # See categories at:
 # https://thunderstore.io/api/experimental/community/lethal-company/category/
-lethal-company = [ "mods", "clientside", "hazards", "bepinex", "ai-generated", ]
+lethal-company = [ "mods", "clientside", "serverside", "hazards", "bepinex", "ai-generated", ]

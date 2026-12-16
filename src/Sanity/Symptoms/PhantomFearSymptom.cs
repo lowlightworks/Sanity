@@ -15,7 +15,7 @@ internal class PhantomFearSymptom : Symptom
 {
     private const float QuietFearLimit = 0.1f;          // real fear must be below this (a quiet moment)
     private const float RealFearCooldownSeconds = 150f; // and no real fear rise for this long
-    private const float SharedGapSeconds = 90f;         // and no fake spike (fear or dread) for this long
+    private const float SharedGapSeconds = 150f;        // and no fake spike (fear or dread) for this long
 
     // When the last fake spike of either kind happened. Shared, so fear and dread never land back to back.
     private static float lastSpikeTime = -9999f;
@@ -26,12 +26,12 @@ internal class PhantomFearSymptom : Symptom
 
     internal override string Family => "body";
 
-    internal override float BaseWeight => 0.8f;
+    internal override float BaseWeight => 0.35f;
 
     internal override SanityTier MinTier => SanityTier.Disturbed;
 
     // A big effect, so it should be rare.
-    internal override float RecoverySeconds => 120f;
+    internal override float RecoverySeconds => 240f;
 
     // How high the spike goes.
     protected virtual float Peak => 0.6f;

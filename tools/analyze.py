@@ -522,13 +522,16 @@ def summarise_stats(paths, per_moon):
         print("modded moons/interiors (days):", dict(modded.most_common(10)))
 
     hours = sum(get(p, "alive_s") for p in steady) / 3600 or 1
-    print("symptoms, steady days (played per alive hour | totals: played armed held dropped failed | played by tier):")
+    print("symptoms, steady days (played per alive hour | totals: played held dropped failed [by place] | played by tier):")
     totals = defaultdict(Counter)
     for p in steady:
         for key, n in get(p, "symptoms", default={}).items():
             totals[key].update(n)
     for key, n in sorted(totals.items(), key=lambda kv: -kv[1]["played"]):
-        print(f"  {key:15} {n['played'] / hours:5.1f}/h | {n['played']} {n['armed']} {n['held']} {n['dropped']} {n['failed']}"
+        armed = f" armed {n['armed']}" if n.get("armed") else ""
+        places = (f" [I {n['played_inside']} O {n['played_outside']} S {n['played_ship']}]"
+                  if n.get("played_inside") or n.get("played_outside") or n.get("played_ship") else "")
+        print(f"  {key:15} {n['played'] / hours:5.1f}/h | {n['played']} {n['held']} {n['dropped']} {n['failed']}{armed}{places}"
               f" | U {n['played_uneasy']} D {n['played_disturbed']} B {n['played_breaking']}")
 
     print("reactions (share of unconfounded probes; control = random quiet moments):")
@@ -542,15 +545,16 @@ def summarise_stats(paths, per_moon):
     for key, n in sorted(react.items(), key=lambda kv: -kv[1]["probes"]):
         print(f"  {key:15} n={n['probes']:4} turned {share(n, 'turned', 'directional'):>4} stopped {share(n, 'stopped'):>4}"
               f" sprinted {share(n, 'sprinted'):>4} scanned {share(n, 'scanned'):>4}")
-    if react.get("control"):
-        print("  (compare each line with the control line: the difference is the symptom's effect)")
+    if any(k == "control" or k.startswith("control_") for k in react):
+        print("  (compare each line with the matching control line: the difference is the symptom's effect)")
 
     sounds = [s for p in packets for s in get(p, "sounds", default=[])]
     if sounds:
         def turned_rate(group):
             judged = [s for s in group if s.get("turned", -1) >= 0]
             return f"{100 * sum(s['turned'] for s in judged) / len(judged):.0f}% of {len(judged)}" if judged else "-"
-        for field in ("monster", "ground", "place"):
+        sound_fields = ("monster", "ground", "place", "origin") if any("origin" in s for s in sounds) else ("monster", "ground", "place")
+        for field in sound_fields:
             groups = defaultdict(list)
             for s in sounds:
                 groups[s.get(field, "unknown")].append(s)

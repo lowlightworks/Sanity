@@ -14,9 +14,10 @@ internal static class InputWatch
     {
         try
         {
-            if (!Actions.TryGetValue(name, out InputAction action) || action == null)
+            if (!Actions.TryGetValue(name, out InputAction? action) || action == null)
             {
-                action = InputSystem.actions?.FindAction(name)!;
+                InputActionAsset asset = InputSystem.actions;
+                action = asset != null ? asset.FindAction(name) : null;
                 if (action == null)
                 {
                     return false;   // not set up yet: look again next time

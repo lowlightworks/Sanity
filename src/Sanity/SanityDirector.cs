@@ -12,7 +12,7 @@ namespace Sanity;
 // Decides WHEN a symptom happens and WHICH one. The symptoms themselves live in Symptoms/.
 //
 // WHEN: every frame there is a small chance. The chance per second is
-//     MaxChancePerSecond x depth x dip x tension
+//     MaxChancePerSecond x depth x dip x tension x wave x mood x ScareFrequency x ship
 //   depth   - how far below the Calm line: DepthFloor just below it, 1 at 0 (smooth, no tier steps)
 //   dip     - low right after a symptom, recovering over about half a minute (a soft cooldown: piles stay possible)
 //   tension - grows the longer it's been quiet, so there are no long droughts
@@ -22,18 +22,20 @@ namespace Sanity;
 // play (e.g. no valid spot), the next is drawn in the same roll. If none play, nothing happens and
 // tension keeps building (the roll isn't wasted).
 //
-// ARMED symptoms (Symptoms/ArmedSymptom.cs) need a moment the director can't produce (a door you look at, an item
-// you walk up to, leaving the facility). Winning the lottery arms them; that counts as the roll's symptom, and they
-// fire on their own when the moment comes (NoteFired).
+// OPPORTUNITY symptoms (Symptoms/OpportunitySymptom.cs) need a discrete player moment (a door you look at, an item
+// you walk up to, leaving the facility late). They stay out of the lottery, watch silently for their moment, and ask
+// the director whether now is a good time through the same shared pacing clock. When they fire, they reset dip and
+// tension just like ambient symptoms; when they don't, zero turns are wasted.
 internal static class SanityDirector
 {
     // ---- Tuning (checked against playtest telemetry) ----
-    private const float MaxChancePerSecond = 0.044f;  // allows for the waves (DirectorLayers), which average x1.09
-    private const float DepthFloor = 0.4f;           // depth the moment you leave Calm, so early Uneasy isn't dead
+    private const float MaxChancePerSecond = 0.024f;  // allows for waves (average x1.09) + opportunity pulls (~33% quieter than 0.030)
+    private const float DepthFloor = 0.22f;          // depth the moment you leave Calm, so early Uneasy isn't dead
     private const float DipFloor = 0.1f;             // chance multiplier right after a symptom
     private const float DipRecoverySeconds = 8f;     // how fast the dip recovers (10% right after, ~95% by 24 s)
     private const float TensionDoublingSeconds = 120f; // quiet time that doubles the chance
     private const float PeakRelaxSeconds = 50f;        // after a peak, no natural rolls for this long
+    private const float ShipRateMultiplier = 0.25f;    // in the ship: quiet, not silent (walkie, fear, dread stay rare)
 
     // Every symptom the director knows about. New symptoms get added to this list.
     private static readonly List<Symptom> AllSymptoms = new List<Symptom>
@@ -78,17 +80,14 @@ internal static class SanityDirector
     internal const string SprintingReason = "busy: sprinting";
     internal static bool SprintCheckOff;
 
-    // Debug: every chain link rolls in (its chance treated as 1), so follow-ups can be tested.
-    internal static bool ChainsAlways;
-
     internal static float RelaxLeft => Mathf.Max(0f, relaxUntil - Time.time);
 
     internal static float QuietSeconds => quietSeconds;
 
     // The director's numbers in one line, for the telemetry session row.
     internal static string TuningSummary => Invariant(
-        $"chance {MaxChancePerSecond}/s floor {DepthFloor} dip {DipFloor}/{DipRecoverySeconds}s tension x2 per {TensionDoublingSeconds}s; ")
-        + Waves.TuningSummary + "; " + DayMood.TuningSummary + "; " + Chains.TuningSummary;
+        $"chance {MaxChancePerSecond}/s floor {DepthFloor} ship x{ShipRateMultiplier} dip {DipFloor}/{DipRecoverySeconds}s tension x2 per {TensionDoublingSeconds}s; ")
+        + Waves.TuningSummary + "; " + DayMood.TuningSummary;
 
     // ---- State ----
     internal static float ChancePerSecond;
@@ -156,7 +155,6 @@ internal static class SanityDirector
             secondsOnMoon = 0f;
             DayMood.Reset();
             Waves.Reset();
-            Chains.Reset();
             SprintHold.Reset();
             foreach (Symptom symptom in AllSymptoms)
             {
@@ -180,7 +178,6 @@ internal static class SanityDirector
             symptom.SecondsSincePlayed += dt;
             symptom.Watch(player);
         }
-        Chains.Tick(player);
         SprintHold.Tick(player);
 
         // No symptoms while dead or Calm.
@@ -197,17 +194,21 @@ internal static class SanityDirector
             return;
         }
 
-        quietSeconds += dt;
+        float ship = SanityMeter.InShip ? ShipRateMultiplier : 1f;
+        quietSeconds += dt * ship;
 
         // Telemetry: every few seconds, note which symptoms could have played right now (nothing plays).
         EligibilityLog.Tick(player, dt);
 
-        // The Calm line comes from the tier settings, so moving a tier line moves this too.
-        float calmLine = SanityMeter.CalmLine;
-        float depth = DepthFloor + (1f - DepthFloor) * Mathf.Clamp01((calmLine - SanityMeter.Value) / calmLine);
-        float dip = 1f - (1f - DipFloor) * Mathf.Exp(-SecondsSinceLast / DipRecoverySeconds);
-        float tension = 1f + quietSeconds / TensionDoublingSeconds;
-        ChancePerSecond = MaxChancePerSecond * depth * dip * tension * Waves.Multiplier * DayMood.Rate;
+        float frequency = Plugin.ScareFrequency != null ? Plugin.ScareFrequency.Value : 1f;
+        if (frequency <= 0f)
+        {
+            ChancePerSecond = 0f;
+            return;
+        }
+
+        ComputePacing(frequency, out float depth, out float dip, out float tension);
+        ChancePerSecond = MaxChancePerSecond * depth * dip * tension * Waves.Multiplier * DayMood.Rate * frequency * ship;
 
         // Chance this frame = chance per second x the frame's length in seconds.
         if (!Paused && Random.value < ChancePerSecond * dt)
@@ -239,6 +240,10 @@ internal static class SanityDirector
             float totalWeight = 0f;
             foreach (Symptom symptom in AllSymptoms)
             {
+                if (symptom.IsOpportunity)
+                {
+                    continue;
+                }
                 string reason = WhyNot(symptom, player, tier);
                 if (reason == SprintingReason && symptom.HoldsForSprint && !SprintHold.Waiting && WouldPlayWithoutSprint(symptom, player, tier))
                 {
@@ -271,10 +276,15 @@ internal static class SanityDirector
             while (Eligible.Count > 0)
             {
                 Symptom chosen = Pick(totalWeight, tier);
+                if (!forced)
+                {
+                    DayStats.NoteSymptomDrawn(chosen.ConfigKey);
+                }
                 float recovery = chosen.Recovery;
                 float check = Random.value;
                 if (!GapsIgnored && check >= recovery)
                 {
+                    DayStats.NoteSymptomRejected(chosen.ConfigKey, forced);
                     Telemetry.Event("SYMPTOM_REJECTED", recovery,
                         Invariant($"{chosen.Name} turned down (recovery {recovery * 100f:F0}%)") + (forced ? " (F8)" : ""));
                     RollText.Append(Invariant($" {chosen.ConfigKey}:rejected[recovery {recovery:F2} roll {check:F2}]"));
@@ -288,7 +298,7 @@ internal static class SanityDirector
                 }
                 else if (PlayChosen(player, chosen, tier, forced ? "F8" : ""))
                 {
-                    RollText.Append(' ').Append(chosen.ConfigKey).Append(chosen is ArmedSymptom ? ":armed" : ":played");
+                    RollText.Append(' ').Append(chosen.ConfigKey).Append(":played");
                     played = chosen.ConfigKey;
                     break;
                 }
@@ -323,6 +333,28 @@ internal static class SanityDirector
         SetContext(forced: true);
         try
         {
+            if (symptom is OpportunitySymptom opp)
+            {
+                if (!ConditionsIgnored)
+                {
+                    if (!opp.Enabled)
+                    {
+                        return $"{opp.Name} is off (tick it, or turn on Ignore conditions).";
+                    }
+                    if (SanityMeter.Tier < opp.MinTier)
+                    {
+                        return $"{opp.Name} needs {opp.MinTier} or lower; you're {SanityMeter.Tier}.";
+                    }
+                    string reason = opp.CantPlayReason(player);
+                    if (reason.Length > 0)
+                    {
+                        return $"{opp.Name} can't trigger here: {reason}.";
+                    }
+                }
+                opp.ArmDebugTest(ConditionsIgnored);
+                return $"Ready to test {opp.Name}: triggers at next {opp.Waits}.";
+            }
+
             if (!ConditionsIgnored)
             {
                 if (!symptom.Enabled)
@@ -351,9 +383,7 @@ internal static class SanityDirector
             {
                 return $"{symptom.Name} couldn't play: {symptom.LastFailure}.";
             }
-            return symptom is ArmedSymptom armed
-                ? $"Armed {symptom.Name}: it fires on its own at {armed.Waits}."
-                : $"Fired {symptom.Name} at {tier} strength.";
+            return $"Fired {symptom.Name} at {tier} strength.";
         }
         finally
         {
@@ -409,6 +439,7 @@ internal static class SanityDirector
         string via = source.Length == 0 ? "" : $" ({source})";
         if (!symptom.TryPlay(player, tier))
         {
+            DayStats.NoteSymptomFailed(symptom.ConfigKey, source.Length > 0);
             Telemetry.Event("SYMPTOM_FAILED", (int)tier, $"{symptom.Name}{via}: {symptom.LastFailure}");
             return false;
         }
@@ -416,19 +447,11 @@ internal static class SanityDirector
         symptom.SecondsSincePlayed = 0f;
         SecondsSinceLast = 0f;
         quietSeconds = 0f;
-        if (symptom is ArmedSymptom armed)
-        {
-            // Nothing visible yet: it waits for its moment. The roll is spent all the same.
-            LastSymptom = symptom.Name + " (armed)";
-            Telemetry.Event("SYMPTOM_ARMED", (int)tier, $"{symptom.Name}{via}: waits for {armed.Waits}");
-            return true;
-        }
-
         LastSymptom = symptom.Name;
         SecondsSinceVisible = 0f;
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, source.Length > 0);
         Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via);
         Probe(symptom);
-        Chains.Trigger(symptom, "played");
         return true;
     }
 
@@ -455,6 +478,7 @@ internal static class SanityDirector
         quietSeconds = 0f;
         LastSymptom = symptom.Name + " (held: sprinting)";
         string via = source.Length == 0 ? "" : $" ({source})";
+        DayStats.NoteSymptomHeld(symptom.ConfigKey, source.Length > 0);
         Telemetry.Event("SYMPTOM_ARMED", (int)tier, $"{symptom.Name}{via}: waits for you to stop sprinting");
         SprintHold.Start(symptom);
     }
@@ -472,7 +496,7 @@ internal static class SanityDirector
         return symptom.WeightAt(tier) * DayMood.Tilt(symptom.Family);
     }
 
-    // The symptom with this config key (for chains), or null.
+    // The symptom with this config key (for Presence), or null.
     internal static Symptom? Find(string key)
     {
         foreach (Symptom symptom in AllSymptoms)
@@ -493,28 +517,86 @@ internal static class SanityDirector
         Relax(PeakRelaxSeconds, "peak: " + why);
     }
 
-    // A chained follow-up played (Chains): its own recency restarts; the dip and tension stay (same moment).
-    internal static void NoteChained(Symptom symptom, SanityTier tier, string from)
-    {
-        symptom.SecondsSincePlayed = 0f;
-        SecondsSinceVisible = 0f;
-        LastSymptom = symptom.Name;
-        Telemetry.Event("SYMPTOM", (int)tier, $"{symptom.Name} (chain from {from})");
-        Probe(symptom);
-        Chains.Trigger(symptom, "played");
-    }
-
-    // An armed symptom just fired (its moment came). Its recency restarts, and so does the dip, so the next roll
-    // gives a short breather after something visible. Tension isn't touched: the roll was spent when it was armed.
+    // An armed / sprint-held symptom just fired. Its recency restarts, and so does the dip.
     internal static void NoteFired(Symptom symptom, SanityTier tier, float waited, string extra = "")
     {
         symptom.SecondsSincePlayed = 0f;
         SecondsSinceLast = 0f;
         SecondsSinceVisible = 0f;
         LastSymptom = symptom.Name;
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, forced: false);
         Telemetry.Event("SYMPTOM", (int)tier, Invariant($"{symptom.Name} (armed {waited:F0} s before)") + extra);
         Probe(symptom);
-        Chains.Trigger(symptom, "played");
+    }
+
+    // ---- Shared pacing for OpportunitySymptom (discrete player moments) ----
+
+    internal static bool CanAttemptOpportunity(OpportunitySymptom symptom, PlayerControllerB player)
+    {
+        if (symptom.IsShowing || player.isPlayerDead)
+        {
+            return false;
+        }
+        if (symptom.DebugPending)
+        {
+            return symptom.DebugIgnoreConditions || SanityMeter.Tier >= symptom.MinTier;
+        }
+        if (Paused || !symptom.Enabled || Relaxing || SanityMeter.Tier < symptom.MinTier)
+        {
+            return false;
+        }
+        float frequency = Plugin.ScareFrequency != null ? Plugin.ScareFrequency.Value : 1f;
+        if (frequency <= 0f)
+        {
+            return false;
+        }
+        return SecondsSinceVisible >= symptom.MinGapSeconds;
+    }
+
+    internal static bool RollOpportunity(OpportunitySymptom symptom, float baseChance, bool usesPacing)
+    {
+        if (symptom.DebugPending)
+        {
+            return true;
+        }
+        float frequency = Plugin.ScareFrequency != null ? Plugin.ScareFrequency.Value : 1f;
+        if (frequency <= 0f)
+        {
+            return false;
+        }
+        if (!usesPacing)
+        {
+            return Random.value < Mathf.Clamp01(baseChance * Mathf.Min(frequency, 1.5f));
+        }
+
+        ComputePacing(frequency, out float depth, out float dip, out float tension);
+        float recovery = IgnoreGapsNatural ? 1f : symptom.Recovery;
+        float ship = SanityMeter.InShip ? ShipRateMultiplier : 1f;
+        float chance = baseChance * recovery * depth * dip * tension * Waves.Multiplier * DayMood.Tilt(symptom.Family) * frequency * ship;
+        return Random.value < Mathf.Clamp01(chance);
+    }
+
+    private static void ComputePacing(float frequency, out float depth, out float dip, out float tension)
+    {
+        // The Calm line comes from the tier settings, so moving a tier line moves this too.
+        float calmLine = SanityMeter.CalmLine;
+        depth = DepthFloor + (1f - DepthFloor) * Mathf.Clamp01((calmLine - SanityMeter.Value) / calmLine);
+        dip = 1f - (1f - DipFloor) * Mathf.Exp(-SecondsSinceLast / DipRecoverySeconds);
+        // Scale the anti-drought buildup by the frequency slider so 0.5x genuinely feels like half as often.
+        tension = 1f + (quietSeconds * frequency) / TensionDoublingSeconds;
+    }
+
+    internal static void NoteOpportunityFired(OpportunitySymptom symptom, SanityTier tier, bool forced, string extra = "")
+    {
+        symptom.SecondsSincePlayed = 0f;
+        SecondsSinceLast = 0f;
+        SecondsSinceVisible = 0f;
+        quietSeconds = 0f;
+        LastSymptom = symptom.Name;
+        string via = forced ? " (debug menu)" : "";
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, forced);
+        Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via + extra);
+        Probe(symptom);
     }
 
     // Weighted lottery: each symptom gets a slice proportional to its weight at this tier.

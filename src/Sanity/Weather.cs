@@ -19,6 +19,8 @@ namespace Sanity;
 internal static class Weather
 {
     private const float RefreshSeconds = 5f;
+    private const float MaxCombinedOutside = 1.6f;
+    private const float MaxCombinedInside = 1.4f;
 
     // Outside, inside, night head start. Keys ignore case and spaces ("Dust Clouds" = "DustClouds").
     private static readonly Dictionary<string, Vector3> Table = new Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase)
@@ -39,22 +41,53 @@ internal static class Weather
 
     internal static string Name { get; private set; } = "-";
 
-    // Whether a weather has built-in numbers here (vanilla, or a modded one this mod knows), for the stats.
-    internal static bool IsKnown(string name) => Table.ContainsKey(name.Replace(" ", "")) || name.Equals("Clear", StringComparison.OrdinalIgnoreCase);
+    // Whether a weather has built-in numbers here (vanilla, a known modded one, or a '+' combination of known ones).
+    internal static bool IsKnown(string name)
+    {
+        if (IsKnownSingle(name))
+        {
+            return true;
+        }
+        if (name.Contains('+'))
+        {
+            bool any = false;
+            foreach (string part in name.Split('+'))
+            {
+                if (part.Trim().Length == 0)
+                {
+                    continue;
+                }
+                if (!IsKnownSingle(part))
+                {
+                    return false;
+                }
+                any = true;
+            }
+            return any;
+        }
+        return false;
+    }
     internal static float Outside { get; private set; } = 1f;
     internal static float Inside { get; private set; } = 1f;
     internal static float NightHeadStart { get; private set; }
 
     private static ConfigEntry<string> overrides = null!;
     private static Dictionary<string, Vector3> overrideTable = new Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase);
+    private static readonly List<float> CombinedOutside = new List<float>();
+    private static readonly List<float> CombinedInside = new List<float>();
     private static float refreshTimer;
     private static SelectableLevel? lastLevel;
 
-    // WeatherRegistry's "current weather name" function, found once by name (no hard dependency).
-    // Versions differ in what it takes: (level, ignoreOverride) in 0.8.x, (level) or nothing in others.
+    // WeatherRegistry's "current weather name" function and active weather list, found once by name (no hard dependency).
+    // Versions differ in what GetCurrentWeatherName takes: (level, ignoreOverride) in 0.8.x, (level) or nothing in others.
     private static bool registrySearched;
     private static MethodInfo? registryName;
-    private static int registryArguments;          // 2 = (level, false), 1 = (level), 0 = ()
+    private static int registryArguments;          // 2 = (level, true), 1 = (level), 0 = ()
+    private static PropertyInfo? registryWeathers;
+    private static bool effectsSearched;
+    private static PropertyInfo? weatherNameProp;
+    private static FieldInfo? weatherEffectField;
+    private static PropertyInfo? effectEnabledProp;
 
     // A short summary for the telemetry session row and the debug menu.
     internal static string Summary => Invariant($"{Name} outside x{Outside} inside x{Inside} night head start {NightHeadStart}");
@@ -102,20 +135,94 @@ internal static class Weather
 
         lastLevel = level;
         refreshTimer = RefreshSeconds;
+        string previousName = Name;
         Name = level != null ? ResolveName(level) : "?";
 
-        string key = Name.Replace(" ", "");
+        Vector3 effect = ResolveEffect(Name);
+        Outside = effect.x;
+        Inside = effect.y;
+        NightHeadStart = Mathf.Clamp01(effect.z);
+        if (previousName != "-" && previousName != "?" && !previousName.Equals(Name, StringComparison.OrdinalIgnoreCase))
+        {
+            Telemetry.Event("WEATHER_CHANGED", Outside, Summary);
+        }
+    }
+
+    private static bool TryLookupSingle(string raw, out Vector3 effect)
+    {
+        string key = raw.Trim().Replace(" ", "");
+        if (key.Length == 0)
+        {
+            effect = default;
+            return false;
+        }
         if (key.Equals("Clear", StringComparison.OrdinalIgnoreCase))
         {
             key = "None";
         }
+        return overrideTable.TryGetValue(key, out effect) || Table.TryGetValue(key, out effect);
+    }
 
-        Vector3 effect = overrideTable.TryGetValue(key, out Vector3 custom) ? custom
-            : Table.TryGetValue(key, out Vector3 builtIn) ? builtIn
-            : new Vector3(1f, 1f, 0f);
-        Outside = effect.x;
-        Inside = effect.y;
-        NightHeadStart = Mathf.Clamp01(effect.z);
+    private static bool IsKnownSingle(string raw)
+    {
+        string key = raw.Trim().Replace(" ", "");
+        return key.Length > 0 && (Table.ContainsKey(key) || key.Equals("Clear", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static Vector3 ResolveEffect(string name)
+    {
+        if (TryLookupSingle(name, out Vector3 direct))
+        {
+            return direct;
+        }
+        if (name.Contains('+'))
+        {
+            CombinedOutside.Clear();
+            CombinedInside.Clear();
+            float maxNight = 0f;
+            foreach (string part in name.Split('+'))
+            {
+                if (TryLookupSingle(part, out Vector3 partEffect))
+                {
+                    CombinedOutside.Add(partEffect.x);
+                    CombinedInside.Add(partEffect.y);
+                    maxNight = Mathf.Max(maxNight, Mathf.Clamp01(partEffect.z));
+                }
+            }
+            if (CombinedOutside.Count > 0)
+            {
+                return new Vector3(
+                    CombineMultiplier(CombinedOutside, MaxCombinedOutside),
+                    CombineMultiplier(CombinedInside, MaxCombinedInside),
+                    maxNight);
+            }
+        }
+        return new Vector3(1f, 1f, 0f);
+    }
+
+    private static float CombineMultiplier(List<float> values, float cap)
+    {
+        if (values.Count == 0)
+        {
+            return 1f;
+        }
+        int maxIndex = 0;
+        for (int i = 1; i < values.Count; i++)
+        {
+            if (values[i] > values[maxIndex])
+            {
+                maxIndex = i;
+            }
+        }
+        float result = values[maxIndex];
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (i != maxIndex && values[i] > 1f)
+            {
+                result += 0.5f * (values[i] - 1f);
+            }
+        }
+        return Mathf.Min(cap, result);
     }
 
     // Off a moon: no weather.
@@ -137,11 +244,19 @@ internal static class Weather
             FindRegistry();
             if (registryName != null)
             {
-                object? result = registryArguments == 2 ? registryName.Invoke(null, new object[] { level, false })
+                object? result = registryArguments == 2 ? registryName.Invoke(null, new object[] { level, true })
                     : registryArguments == 1 ? registryName.Invoke(null, new object[] { level })
                     : registryName.Invoke(null, null);
                 if (result is string name && name.Length > 0)
                 {
+                    if (IsAmbiguousWeather(name))
+                    {
+                        string? active = ResolveActiveEffects();
+                        if (active != null)
+                        {
+                            return active;
+                        }
+                    }
                     return name;
                 }
             }
@@ -153,6 +268,70 @@ internal static class Weather
             Plugin.Log.LogWarning($"Weather: couldn't read WeatherRegistry's weather name ({e.Message}); using the game's.");
         }
         return vanilla;
+    }
+
+    private static bool IsAmbiguousWeather(string name)
+    {
+        return name.Contains('?')
+            || name.Contains('/')
+            || name.Contains("unknown", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ResolveActiveEffects()
+    {
+        if (registryWeathers == null)
+        {
+            return null;
+        }
+        try
+        {
+            if (registryWeathers.GetValue(null) is not System.Collections.IEnumerable weathers)
+            {
+                return null;
+            }
+            List<string> active = new List<string>();
+            foreach (object? weather in weathers)
+            {
+                if (weather == null)
+                {
+                    continue;
+                }
+                if (!effectsSearched)
+                {
+                    effectsSearched = true;
+                    Type weatherType = weather.GetType();
+                    weatherNameProp = weatherType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance);
+                    weatherEffectField = weatherType.GetField("Effect", BindingFlags.Public | BindingFlags.Instance);
+                    if (weatherEffectField != null)
+                    {
+                        effectEnabledProp = weatherEffectField.FieldType.GetProperty("EffectEnabled", BindingFlags.Public | BindingFlags.Instance);
+                    }
+                }
+                if (weatherNameProp == null || weatherEffectField == null || effectEnabledProp == null)
+                {
+                    return null;
+                }
+                object? effect = weatherEffectField.GetValue(weather);
+                if (effect == null || effectEnabledProp.GetValue(effect) is not true)
+                {
+                    continue;
+                }
+                string? name = weatherNameProp.GetValue(weather) as string;
+                if (string.IsNullOrEmpty(name) || name.Equals("None", StringComparison.OrdinalIgnoreCase) || name.Equals("Clear", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (!active.Contains(name))
+                {
+                    active.Add(name);
+                }
+            }
+            return active.Count > 0 ? string.Join(" + ", active) : "None";
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static void FindRegistry()
@@ -179,6 +358,8 @@ internal static class Weather
             {
                 continue;
             }
+
+            registryWeathers = manager.GetProperty("Weathers", BindingFlags.Public | BindingFlags.Static);
 
             foreach (MethodInfo method in manager.GetMethods(BindingFlags.Public | BindingFlags.Static))
             {

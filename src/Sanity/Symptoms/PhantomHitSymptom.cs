@@ -60,14 +60,6 @@ internal sealed class PhantomHitSymptom : Symptom
 
     private static bool playing;
 
-    // The one instance the director holds (the static coroutine reports chains through it).
-    private static PhantomHitSymptom? instance;
-
-    internal PhantomHitSymptom()
-    {
-        instance = this;
-    }
-
     // The health taken on screen right now (shown = real - lost), when the last fake hit landed, and the creep's clock.
     private static int lost;
     private static float lastHitAt = -9999f;
@@ -132,7 +124,7 @@ internal sealed class PhantomHitSymptom : Symptom
 
     internal override float RecoverySeconds => 180f;
 
-    // Needs: room above 26 on the shown health, no real damage for 30 s, fear below 0.4, not already running.
+    // Needs: not in the ship, room above 26 on the shown health, no real damage for 30 s, fear below 0.4, not already running.
     internal override string CantPlayReason(PlayerControllerB player)
     {
         if (StartOfRound.Instance == null || HUDManager.Instance == null)
@@ -146,6 +138,10 @@ internal sealed class PhantomHitSymptom : Symptom
         if (player.isPlayerDead)
         {
             return "dead";
+        }
+        if (player.isInHangarShipRoom)
+        {
+            return "in ship";
         }
         int shown = Shown(player.health);
         if (shown - LowestShownHealth < SmallestHit)
@@ -168,8 +164,7 @@ internal sealed class PhantomHitSymptom : Symptom
         return Start(player, tier, withCause: true, why: "");
     }
 
-    // Also used by chains and the Presence, which play their own sound first: "imitating" names what hits you (the
-    // Presence's mask, or a person after a rush of footsteps).
+    // Also used by the Presence, which plays its own sound first: "imitating" names what hits you (the Presence's mask).
     internal bool Start(PlayerControllerB player, SanityTier tier, bool withCause, string why, string imitating = Person)
     {
         HUDManager hud = HUDManager.Instance;
@@ -294,7 +289,7 @@ internal sealed class PhantomHitSymptom : Symptom
             {
                 yield return null;
             }
-            if (Interrupted(player, real))
+            if (Interrupted(player, hud, real))
             {
                 ended = "stopped by real damage, death or leaving";
                 yield break;
@@ -307,21 +302,18 @@ internal sealed class PhantomHitSymptom : Symptom
             hud.UpdateHealthUI(player.health, hurtPlayer: true);
             Compat.LethalHudCompat.OnFakeHit(player);
             StartOfRound startOfRound = StartOfRound.Instance;
-            if (startOfRound != null && startOfRound.damageSFX != null)
+            if (startOfRound != null && startOfRound.damageSFX != null && hud.UIAudio != null)
             {
                 hud.UIAudio.PlayOneShot(startOfRound.damageSFX, 1f);
             }
             hud.ShakeCamera(damage >= BigShakeFrom ? ScreenShakeType.Big : ScreenShakeType.Small);
             Flinch(player, damage);
+            SpectatorSync.SendHitFlinch(player.transform.position);
             FearSpike(player, damage >= HardHit ? HardHitFear : damage <= LightHit ? LightHitFear : HitFear);
 
             if (breaking)
             {
                 SanityDirector.Peak("phantom hit");
-            }
-            if (instance != null)
-            {
-                Chains.Trigger(instance, "landed");
             }
         }
         finally
@@ -374,8 +366,8 @@ internal sealed class PhantomHitSymptom : Symptom
         SanityMeter.NotePhantomJump();
     }
 
-    private static bool Interrupted(PlayerControllerB player, int real)
+    private static bool Interrupted(PlayerControllerB player, HUDManager hud, int real)
     {
-        return player == null || player.isPlayerDead || player.health < real || !SanityMeter.OnMoon;
+        return player == null || hud == null || player.isPlayerDead || player.isInHangarShipRoom || player.health < real || !SanityMeter.OnMoon;
     }
 }

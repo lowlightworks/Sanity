@@ -74,7 +74,7 @@ TUNING = {
     "BounceAfterSeconds": 75.0, "BounceTo": 58.0, "ResilienceSeconds": 45.0, "ResilienceDrainMultiplier": 0.5,
     # find relief: picking up new scrap (a GRAB row "new scrap"), at most once per GrabReliefGapSeconds
     "GrabRelief": 2.0, "GrabReliefGapSeconds": 30.0,
-    "MaxChancePerSecond": 0.044, "DepthFloor": 0.4, "DipFloor": 0.1, "DipRecoverySeconds": 8.0,
+    "MaxChancePerSecond": 0.024, "DepthFloor": 0.22, "ShipRateMultiplier": 0.25, "DipFloor": 0.1, "DipRecoverySeconds": 8.0,
     # activity waves (DirectorLayers.cs): x1.6 for ~120 s, x0.4 for ~90 s, switching at random
     "WaveHigh": 1.6, "WaveLow": 0.4, "WaveHighSeconds": 120.0, "WaveLowSeconds": 90.0,
     "TensionDoublingSeconds": 120.0,
@@ -226,7 +226,7 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
     if weather_table != WEATHER:
         NOTES.add(f"{name}: weather overrides from its SESSION row")
 
-    trace = []          # (day, sanity, tier, dt)
+    trace = []          # (day, sanity, tier, dt, ship)
     grabs = defaultdict(list)      # day -> times of new-scrap grabs (per day, so other days are never consumed)
     for r in rows:
         if r["kind"] == "E" and r["event"] == "GRAB" and "new scrap" in r.get("detail", ""):
@@ -390,7 +390,7 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
             resilience = T["ResilienceSeconds"]
             breaking_s = 0.0
             EVENTS["bounce"] += 1
-        trace.append((day, value, tier, dt))
+        trace.append((day, value, tier, dt, ship))
     return trace
 
 
@@ -407,20 +407,21 @@ def estimate_rolls(trace, T, runs=40):
     calm_line = T["Tier1"]
     for _ in range(runs):
         day = None
-        for d, value, tier, dt in trace:
+        for d, value, tier, dt, ship in trace:
             if d != day:
                 day, quiet, since = d, 0.0, 999.0
                 high = random.random() < T["WaveHighSeconds"] / (T["WaveHighSeconds"] + T["WaveLowSeconds"])
             since += dt
             if tier == 0:
                 continue
-            quiet += dt
+            ship_mult = T["ShipRateMultiplier"] if ship else 1.0
+            quiet += dt * ship_mult
             depth = T["DepthFloor"] + (1 - T["DepthFloor"]) * min(1.0, max(0.0, (calm_line - value) / calm_line))
             dip = 1 - (1 - T["DipFloor"]) * math.exp(-since / T["DipRecoverySeconds"])
             if random.random() < dt / (T["WaveHighSeconds"] if high else T["WaveLowSeconds"]):
                 high = not high
             wave = T["WaveHigh"] if high else T["WaveLow"]
-            chance = T["MaxChancePerSecond"] * depth * dip * (1 + quiet / T["TensionDoublingSeconds"]) * wave
+            chance = T["MaxChancePerSecond"] * depth * dip * (1 + quiet / T["TensionDoublingSeconds"]) * wave * ship_mult
             if random.random() < chance * dt:
                 hits += 1
                 quiet = since = 0.0
@@ -528,14 +529,14 @@ def main():
             continue
         tiers = Counter()
         lows = defaultdict(lambda: 100.0)
-        for d, value, tier, dt in trace:
+        for d, value, tier, dt, _ in trace:
             tiers[tier] += dt
             lows[d] = min(lows[d], value)
             long_day = DAY_FACTORS.get((path, d), 1.0) >= 1.5
             by_length["long days (x1.5+)" if long_day else "normal days"][tier] += dt
         prev = None
         spell = 0.0
-        for d, value, tier, dt in trace:
+        for d, value, tier, dt, _ in trace:
             alive_seconds += dt
             if prev is not None and prev[0] == d and tier != prev[1]:
                 changes += 1

@@ -8,27 +8,52 @@ using static System.FormattableString;
 namespace Sanity.Symptoms;
 
 // A monster sound with nothing there.
-// WHICH monster: only ones that fit this moon and where you are (inside or outside), weighted toward ones
-//   actually alive right now, and most toward ones near you (misdirection: the sound comes from a clearly
-//   different direction than the real one).
-// WHERE: behind or beside you (never where you're looking), on walkable floor at about your height.
-//   Stricter up close: nearby sounds must be on your floor; distant ones get more leeway.
+// WHICH monster: only ones that fit this moon and where you are (inside or outside), boosted for ~3 minutes when you
+//   recently detected one (by sight, audible sound, or a real scare) and cooled down for ~3.5 minutes right after
+//   being faked so the same monster doesn't repeat. No unseen boosts or misdirection.
+// HOW OFTEN: holds back on small monster pools (1-2 monsters in this area) and gets a soft jumpiness lift toward 1.0
+//   for a couple minutes after real detection or danger.
+// WHERE: behind or beside you (never where you're looking), on walkable floor at about your height, clear of a real
+//   monster of the same kind within 8 m. Stricter up close: nearby sounds must be on your floor; distant ones get more leeway.
 // HOW FAR: by tier. At Breaking, rhythmic sounds (footsteps, chitter, breathing) approach you.
 // WHEN: an outdoor night monster that isn't actually out yet is only believable late in the day, so before
 //   Sundown its sound usually doesn't pass (skipped only when the debug menu ignores conditions).
 internal sealed class PhantomSoundSymptom : Symptom
 {
-    private const float NearbyRadius = 25f;             // a real monster this close counts as "nearby"
-    private const float MisdirectionMinAngle = 90f;     // keep at least this far from the real one's direction
+    private const float OverlapGuardRadius = 8f;        // don't stack a fake right on top of a real monster of the same kind
     private const int PlacementAttempts = 16;
     private const float SoundHeight = 0.8f;             // roughly where a monster's sound comes from, above the floor
+
+    // Detection (sight or audible sound) and soft jumpiness.
+    private const float ScanInterval = 0.5f;
+    private const float SightRange = 35f;
+    private const float SightHalfAngle = 55f;
+    private const float SoundDetectRange = 25f;
+    private const float SoundMaxHeight = 6f;
+    private const float SoundAudibleFraction = 0.75f;
+    private const float DetectedMaxBoost = 2.5f;        // weight multiplier right after you detect a monster
+    private const float DetectedDecaySeconds = 180f;    // ~3 min smooth decay back to baseline
+    private const float DetectedMaxAge = 480f;          // forgotten after 8 min
+    private const float RepeatFloor = 0.1f;             // weight right after faking a monster
+    private const float RepeatRecoverySeconds = 210f;   // ~3.5 min smooth recovery (anti-repeat)
+    private const float CalmBelievability = 0.80f;      // peaceful baseline before jumpiness lifts toward 1.0
+    private const float JumpinessDecaySeconds = 150f;   // ~2.5 min smooth fade after real danger/detection
+    private const float OneMonsterFactor = 0.45f;       // holdback when only 1 fakeable monster fits here
+    private const float TwoMonsterFactor = 0.75f;       // holdback when 2 fit here (3+ = 1.0)
+    private const float FearDetectRadius = 30f;         // real fear jump credits the nearest monster within this range
 
     // Outdoor night monsters (the moon's outside list) that aren't alive: chance their sound is believable.
     private const float DaytimePlausibility = 0.3f;     // until mid-afternoon (about 1 round in 5 per player)
     private const float PlausibilityRampStart = 0.5f;   // day fraction where it starts rising
     private const float PlausibilityFullAt = 0.63f;     // the game's Sundown: from here, fully believable
 
+    private static readonly Dictionary<string, float> DetectedAt = new Dictionary<string, float>(System.StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, float> FakedAt = new Dictionary<string, float>(System.StringComparer.OrdinalIgnoreCase);
+    private static float lastDangerAt = -9999f;
+
     private readonly List<Candidate> candidates = new List<Candidate>();
+    private float scanTimer;
+    private float currentBelievability = 1f;
 
     // The one instance the director holds, for other symptoms that borrow its catalog (phantom hit's cause sound).
     private static PhantomSoundSymptom? instance;
@@ -147,7 +172,11 @@ internal sealed class PhantomSoundSymptom : Symptom
             {
                 continue;
             }
-            AudioSource? template = sound.Source(chosen.Example) ?? chosen.Example.creatureVoice;
+            AudioSource? template = sound.Source(chosen.Example);
+            if (template == null)
+            {
+                template = chosen.Example.creatureVoice;
+            }
             if (!PhantomAudio.Play(player, sound, clips, template, new[] { point }))
             {
                 return false;
@@ -172,9 +201,104 @@ internal sealed class PhantomSoundSymptom : Symptom
 
     internal override float BaseWeight => 0.6f;
 
+    internal override float WeightAt(SanityTier tier) => BaseWeight * currentBelievability;
+
     internal override float RecoverySeconds => 90f;
 
-    // Needs: not in the ship with the doors closed, no phantom sound already playing, and a monster that fits this
+    internal override void Watch(PlayerControllerB player)
+    {
+        if (player.isPlayerDead)
+        {
+            return;
+        }
+        scanTimer -= Time.deltaTime;
+        if (scanTimer > 0f)
+        {
+            return;
+        }
+        scanTimer = ScanInterval;
+
+        StartOfRound startOfRound = StartOfRound.Instance;
+        RoundManager roundManager = RoundManager.Instance;
+        if (startOfRound == null || roundManager == null || roundManager.SpawnedEnemies == null)
+        {
+            return;
+        }
+
+        bool inside = player.isInsideFactory;
+        Vector3 playerPos = player.transform.position;
+        Transform? eye = player.gameplayCamera != null ? player.gameplayCamera.transform : null;
+
+        foreach (EnemyAI enemy in roundManager.SpawnedEnemies)
+        {
+            if (enemy == null || enemy.isEnemyDead || enemy.isOutside == inside
+                || enemy is DoublewingAI || enemy is DocileLocustBeesAI)
+            {
+                continue;
+            }
+
+            Vector3 enemyPos = enemy.transform.position;
+            float dist = Vector3.Distance(enemyPos, playerPos);
+            bool seen = false;
+            if (eye != null && dist <= SightRange)
+            {
+                Vector3 target = enemyPos + Vector3.up;
+                if (Vector3.Angle(eye.forward, target - eye.position) <= SightHalfAngle
+                    && !Physics.Linecast(eye.position, target, startOfRound.collidersAndRoomMask, QueryTriggerInteraction.Ignore))
+                {
+                    seen = true;
+                }
+            }
+
+            bool heard = !seen && dist <= SoundDetectRange
+                && Mathf.Abs(enemyPos.y - playerPos.y) <= SoundMaxHeight
+                && (IsAudible(enemy.creatureVoice, dist) || IsAudible(enemy.creatureSFX, dist));
+
+            if (seen || heard)
+            {
+                string key = EnemyKey(enemy);
+                if (key.Length > 0)
+                {
+                    DetectedAt[key] = Time.time;
+                }
+                lastDangerAt = Time.time;
+            }
+        }
+    }
+
+    internal override void ResetDay()
+    {
+        DetectedAt.Clear();
+        FakedAt.Clear();
+        lastDangerAt = -9999f;
+        scanTimer = 0f;
+        currentBelievability = 1f;
+    }
+
+    internal static void NoteDanger()
+    {
+        lastDangerAt = Time.time;
+    }
+
+    private static bool IsAudible(AudioSource? source, float distance)
+    {
+        return source != null && source.isPlaying && source.volume > 0.01f && distance <= source.maxDistance * SoundAudibleFraction;
+    }
+
+    private static string EnemyKey(EnemyAI? enemy)
+    {
+        if (enemy == null)
+        {
+            return "";
+        }
+        if (enemy.enemyType != null && !string.IsNullOrEmpty(enemy.enemyType.enemyName))
+        {
+            return enemy.enemyType.enemyName;
+        }
+        return enemy.GetType().Name;
+    }
+
+    // Needs: not in the ship, no phantom sound already playing, and a monster that fits this
     // moon and where you are (inside or outside). The time-of-day check and finding a free spot happen in TryPlay.
     internal override string CantPlayReason(PlayerControllerB player)
     {
@@ -191,9 +315,9 @@ internal sealed class PhantomSoundSymptom : Symptom
         {
             return SanityDirector.SprintingReason;   // your own footsteps drown it out (the director may hold it)
         }
-        if (player.isInHangarShipRoom && startOfRound.hangarDoorsClosed)
+        if (player.isInHangarShipRoom)
         {
-            return "ship doors closed";
+            return "in ship";
         }
 
         // Looking only: TryPlay builds this list again before it picks.
@@ -262,7 +386,7 @@ internal sealed class PhantomSoundSymptom : Symptom
 
         bool approaching = tier == SanityTier.Breaking && sound.Rhythmic;
         int count = sound.Rhythmic ? Random.Range(sound.MinCount, sound.MaxCount + 1) : 1;
-        Vector3[]? positions = Place(player, inside, tier, approaching, count, chosen.Nearby);
+        Vector3[]? positions = Place(player, inside, tier, approaching, count, chosen.Entry);
         if (positions == null)
         {
             LastFailure = "no free spot behind or beside you";
@@ -275,16 +399,20 @@ internal sealed class PhantomSoundSymptom : Symptom
             return false;
         }
 
+        string fakedKey = EnemyKey(chosen.Example);
+        if (fakedKey.Length > 0)
+        {
+            FakedAt[fakedKey] = Time.time;
+        }
+
         float distance = Vector3.Distance(player.transform.position, positions[0]);
         string detail = Invariant($"{chosen.Entry.Name} {sound.Name} x{count}{(approaching ? " approaching" : "")} ")
             + Invariant($"{distance:F0}m {PhantomPlacement.Side(player, positions[0])} ({chosen.Origin})");
         Telemetry.Event("PHANTOM_SOUND", distance, detail);
-        DayStats.NoteSound(chosen.Example, chosen.Entry.Name, player);
+        string statsOrigin = chosen.Origin == "detected recently" ? "detected" : "pool";
+        float jumpy = Mathf.Exp(-Mathf.Max(0f, Time.time - lastDangerAt) / JumpinessDecaySeconds);
+        DayStats.NoteSound(chosen.Example, chosen.Entry.Name, player, statsOrigin, candidates.Count, jumpy);
         LastSource = positions[0];
-        if (approaching)
-        {
-            Chains.Trigger(this, "approaching");
-        }
         return true;
     }
 
@@ -294,7 +422,6 @@ internal sealed class PhantomSoundSymptom : Symptom
     {
         internal MonsterEntry Entry = null!;
         internal EnemyAI Example = null!;    // a live one if there is one, otherwise the moon's prefab
-        internal EnemyAI? Nearby;            // the closest real one within NearbyRadius, if any
         internal float Weight;
         internal string Origin = "";
         internal bool NightOnly;             // only from the moon's outside (night) list, and not alive
@@ -317,7 +444,8 @@ internal sealed class PhantomSoundSymptom : Symptom
             AddSpawnable(level.DaytimeEnemies, nightList: false, list);
         }
 
-        // Actually alive in this area (weight 2), or alive and near you (weight 4).
+        // Also include any dynamically spawned monsters in this area and prefer a live instance for audio clips
+        // (no weight boost just for being alive unseen).
         foreach (EnemyAI enemy in RoundManager.Instance.SpawnedEnemies)
         {
             if (enemy == null || enemy.isEnemyDead || enemy.isOutside == inside)
@@ -333,61 +461,75 @@ internal sealed class PhantomSoundSymptom : Symptom
 
             Candidate candidate = GetOrAdd(entry, enemy);
             candidate.Example = enemy;
-            candidate.NightOnly = false;   // it's really out there, so it's believable any time
-            float distance = Vector3.Distance(enemy.transform.position, player.transform.position);
-            if (distance <= NearbyRadius)
+            if (candidate.Weight < 1f)
             {
-                if (candidate.Nearby == null
-                    || distance < Vector3.Distance(candidate.Nearby.transform.position, player.transform.position))
-                {
-                    candidate.Nearby = enemy;
-                }
-                candidate.Weight = 4f;
-                candidate.Origin = "copying a real one nearby";
-            }
-            else if (candidate.Weight < 2f)
-            {
-                candidate.Weight = 2f;
-                candidate.Origin = "one is alive elsewhere";
+                candidate.Weight = 1f;
+                candidate.Origin = "could spawn here";
             }
         }
 
-        // An echo: a real one scared you a little while ago, here (see NoteEcho).
-        if (echoEntry != null && echoInside == inside && Time.time - echoTime >= EchoMinSeconds && Time.time - echoTime <= EchoMaxSeconds)
+        foreach (Candidate candidate in candidates)
         {
-            foreach (Candidate candidate in candidates)
+            string key = EnemyKey(candidate.Example);
+            if (key.Length == 0)
             {
-                if (candidate.Entry == echoEntry)
+                continue;
+            }
+            if (DetectedAt.TryGetValue(key, out float detectedAt))
+            {
+                float age = Time.time - detectedAt;
+                if (age >= 0f && age <= DetectedMaxAge)
                 {
-                    candidate.Weight *= EchoWeight;
-                    candidate.Origin = "echo of a real scare";
+                    candidate.Weight *= 1f + (DetectedMaxBoost - 1f) * Mathf.Exp(-age / DetectedDecaySeconds);
+                    candidate.NightOnly = false;   // you noticed it, so it's believable any time
+                    candidate.Origin = "detected recently";
                 }
             }
+            if (FakedAt.TryGetValue(key, out float fakedAt))
+            {
+                float age = Mathf.Max(0f, Time.time - fakedAt);
+                candidate.Weight *= RepeatFloor + (1f - RepeatFloor) * (1f - Mathf.Exp(-age / RepeatRecoverySeconds));
+            }
+        }
+
+        if (catalog == null)
+        {
+            currentBelievability = ComputeBelievability();
         }
     }
 
-    // Echoes (a firing layer): a real scare (fear 0.4+) from a monster near you can come back 1-5 minutes later as a
-    // phantom sound of the same monster (weight x5 while it lasts). Uses your own history, so it can't be predicted.
-    private const float EchoMinSeconds = 60f;
-    private const float EchoMaxSeconds = 300f;
-    private const float EchoWeight = 5f;
-    private const float EchoRadius = 30f;
-    private static MonsterEntry? echoEntry;
-    private static float echoTime = -9999f;
-    private static bool echoInside;
+    private float ComputeBelievability()
+    {
+        float effectivePool = 0f;
+        foreach (Candidate candidate in candidates)
+        {
+            effectivePool += Plausibility(candidate);
+        }
 
+        float poolFactor = effectivePool <= 0f ? 0f
+            : effectivePool <= 1f ? OneMonsterFactor
+            : effectivePool <= 2f ? Mathf.Lerp(OneMonsterFactor, TwoMonsterFactor, effectivePool - 1f)
+            : Mathf.Lerp(TwoMonsterFactor, 1f, Mathf.Clamp01(effectivePool - 2f));
+
+        float jumpy = Mathf.Exp(-Mathf.Max(0f, Time.time - lastDangerAt) / JumpinessDecaySeconds);
+        float jumpinessFactor = Mathf.Lerp(CalmBelievability, 1f, jumpy);
+        return poolFactor * jumpinessFactor;
+    }
+
+    // Real fear jump near a monster: updates jumpiness and credits the nearest monster as recently detected.
     internal static void NoteEcho(PlayerControllerB player)
     {
+        NoteDanger();
         RoundManager roundManager = RoundManager.Instance;
         if (roundManager == null || roundManager.SpawnedEnemies == null)
         {
             return;
         }
         EnemyAI? nearest = null;
-        float best = EchoRadius;
+        float best = FearDetectRadius;
         foreach (EnemyAI enemy in roundManager.SpawnedEnemies)
         {
-            if (enemy == null || enemy.isEnemyDead || MonsterSoundCatalog.Find(enemy) == null)
+            if (enemy == null || enemy.isEnemyDead)
             {
                 continue;
             }
@@ -402,10 +544,16 @@ internal sealed class PhantomSoundSymptom : Symptom
         {
             return;
         }
-        echoEntry = MonsterSoundCatalog.Find(nearest);
-        echoTime = Time.time;
-        echoInside = player.isInsideFactory;
-        Telemetry.Event("ECHO", best, $"real scare near a {echoEntry?.Name}: its sound may come back in 1-5 min");
+        string key = EnemyKey(nearest);
+        if (key.Length > 0)
+        {
+            DetectedAt[key] = Time.time;
+        }
+        MonsterEntry? entry = MonsterSoundCatalog.Find(nearest);
+        if (entry != null)
+        {
+            Telemetry.Event("ECHO", best, $"real scare near a {entry.Name}: its sound is boosted for a few minutes");
+        }
     }
 
     private void AddSpawnable(List<SpawnableEnemyWithRarity> list, bool nightList, MonsterEntry[] catalog)
@@ -499,13 +647,10 @@ internal sealed class PhantomSoundSymptom : Symptom
     // ---- Where ----
 
     private static Vector3[]? Place(PlayerControllerB player, bool inside, SanityTier tier, bool approaching,
-                                    int count, EnemyAI? nearby)
+                                    int count, MonsterEntry entry)
     {
         Vector3 origin = player.transform.position;
         Vector3 forward = PhantomPlacement.LookDirection(player);
-
-        // Misdirection: if a real one is near, keep clear of its direction.
-        Vector3 avoid = nearby != null ? PhantomPlacement.Flat(nearby.transform.position - origin) : Vector3.zero;
 
         // Stricter up close: nearby sounds must be on your floor.
         float heightTolerance = tier == SanityTier.Breaking ? (inside ? 2f : 4f) : (inside ? 3.5f : 8f);
@@ -515,15 +660,12 @@ internal sealed class PhantomSoundSymptom : Symptom
         for (int attempt = 0; attempt < PlacementAttempts; attempt++)
         {
             Vector3 direction = PhantomPlacement.RandomBehindDirection(forward);
-            if (avoid != Vector3.zero && Vector3.Angle(direction, avoid) < MisdirectionMinAngle)
-            {
-                continue;
-            }
 
             if (!approaching)
             {
                 float distance = Random.Range(minDistance, maxDistance);
-                if (TrySample(origin, origin + direction * distance, heightTolerance, minDistance * 0.7f, out Vector3 point))
+                if (TrySample(origin, origin + direction * distance, heightTolerance, minDistance * 0.7f, out Vector3 point)
+                    && !TooCloseToSameMonster(point, entry))
                 {
                     Vector3[] same = new Vector3[count];
                     for (int i = 0; i < count; i++)
@@ -537,7 +679,9 @@ internal sealed class PhantomSoundSymptom : Symptom
 
             // Approaching: from about 9 m in to about 4 m, each repeat a bit closer.
             if (!TrySample(origin, origin + direction * Random.Range(8f, 10f), heightTolerance, 6f, out Vector3 from)
-                || !TrySample(origin, origin + direction * Random.Range(3f, 4.5f), heightTolerance, 2.5f, out Vector3 to))
+                || !TrySample(origin, origin + direction * Random.Range(3f, 4.5f), heightTolerance, 2.5f, out Vector3 to)
+                || TooCloseToSameMonster(from, entry)
+                || TooCloseToSameMonster(to, entry))
             {
                 continue;
             }
@@ -576,6 +720,24 @@ internal sealed class PhantomSoundSymptom : Symptom
             min = 10f;
             max = 16f;
         }
+    }
+
+    private static bool TooCloseToSameMonster(Vector3 point, MonsterEntry entry)
+    {
+        RoundManager roundManager = RoundManager.Instance;
+        if (roundManager == null || roundManager.SpawnedEnemies == null)
+        {
+            return false;
+        }
+        foreach (EnemyAI enemy in roundManager.SpawnedEnemies)
+        {
+            if (enemy != null && !enemy.isEnemyDead && entry.Is(enemy)
+                && Vector3.Distance(enemy.transform.position, point) < OverlapGuardRadius)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     // A floor point from the shared placement, lifted to where a monster's sound comes from.

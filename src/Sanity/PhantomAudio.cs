@@ -73,7 +73,7 @@ internal sealed class PhantomAudio : MonoBehaviour
         }
 
         IsPlaying = true;
-        instance.StartCoroutine(instance.PlayMonster(player, sound, clips, template, positions));
+        instance.StartCoroutine(PlayMonster(player, sound, clips, template, positions));
         return true;
     }
 
@@ -108,8 +108,8 @@ internal sealed class PhantomAudio : MonoBehaviour
 
     // A coroutine: a function Unity runs a bit at a time. "yield return WaitForSeconds" pauses it
     // without freezing the game, so repeats can be spaced out over a few seconds.
-    private IEnumerator PlayMonster(PlayerControllerB player, MonsterSound sound, AudioClip[] clips,
-                                    AudioSource? template, Vector3[] positions)
+    private static IEnumerator PlayMonster(PlayerControllerB player, MonsterSound sound, AudioClip[] clips,
+                                           AudioSource? template, Vector3[] positions)
     {
         // Everything inside "try" is guaranteed to be cleaned up by "finally", even if something fails.
         GameObject? host = null;
@@ -128,11 +128,15 @@ internal sealed class PhantomAudio : MonoBehaviour
                 }
 
                 host.transform.position = positions[i];
-                AudioClip clip = clips[Random.Range(0, clips.Length)];
+                int clipIndex = Random.Range(0, clips.Length);
+                AudioClip clip = clips[clipIndex];
                 if (clip != null)
                 {
-                    source.pitch = Random.Range(sound.MinPitch, sound.MaxPitch);
-                    source.PlayOneShot(clip, Random.Range(sound.MinVolume, sound.MaxVolume));
+                    float pitch = Random.Range(sound.MinPitch, sound.MaxPitch);
+                    float vol = Random.Range(sound.MinVolume, sound.MaxVolume);
+                    source.pitch = pitch;
+                    source.PlayOneShot(clip, vol);
+                    SpectatorSync.SendMonsterSound(sound, clipIndex, positions[i], pitch, vol, 1f);
                     lastClip = clip;
                 }
 

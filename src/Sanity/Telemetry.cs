@@ -188,23 +188,28 @@ internal static class Telemetry
         dayLootSanity = LootRecovery.GainedToday;
         dayLengthFactor = DayLength.Measured ? DayLength.Factor : -1f;   // -1: the clock hasn't moved enough to tell
 
-        TrackMovement(player, dt);
-        DetectGrabs(player);
         DetectChanges();
 
-        // Reaction probes, the day's profile and opportunities, and the per-second extras.
+        // Reaction probes (also feed anonymous sound stats).
         Reactions.Tick(player);
-        Insights.Tick(player, secondsOnMoon);
-        float yaw = player.gameplayCamera.transform.eulerAngles.y;
-        sampleTurn += hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
-        lastYaw = yaw;
-        hasYaw = true;
-        sampleScans += InputWatch.Pressed("PingScan") ? 1 : 0;
-        sampleUses += InputWatch.Pressed("Interact") ? 1 : 0;
-        position = player.transform.position;
-        yawNow = yaw;
-        talkingNow = player.speakingToWalkieTalkie;
-        lightNow = Reactions.LightOn(player);
+
+        // Playtest-log-only tracking (skipped for normal players who only have anonymous stats on).
+        if (FileWanted)
+        {
+            TrackMovement(player, dt);
+            DetectGrabs(player);
+            Insights.Tick(player, secondsOnMoon);
+            float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
+            sampleTurn += hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
+            lastYaw = yaw;
+            hasYaw = true;
+            sampleScans += InputWatch.Pressed("PingScan") ? 1 : 0;
+            sampleUses += InputWatch.Pressed("Interact") ? 1 : 0;
+            position = player.transform.position;
+            yawNow = yaw;
+            talkingNow = player.speakingToWalkieTalkie;
+            lightNow = Reactions.LightOn(player);
+        }
 
         // The once-per-second trace. Saving to disk here means a crash loses at most ~1 second.
         // game_dt = the game time this row stands for (Unity's frame time, which can differ from the clock when the
@@ -225,14 +230,17 @@ internal static class Telemetry
             {
                 minFps = Mathf.Min(minFps, sampleFrames / step);
             }
-            sprintingNow = player.isSprinting;
-            WriteRow("S", "", "", "", step);
             sampleFrames = 0;
-            sampleWalked = 0f;
-            sampleTurn = 0f;
-            sampleScans = 0;
-            sampleUses = 0;
-            Flush();
+            if (FileWanted)
+            {
+                sprintingNow = player.isSprinting;
+                WriteRow("S", "", "", "", step);
+                sampleWalked = 0f;
+                sampleTurn = 0f;
+                sampleScans = 0;
+                sampleUses = 0;
+                Flush();
+            }
         }
     }
 
@@ -247,8 +255,9 @@ internal static class Telemetry
             return;
         }
 
-        // Dead for the rest of the day: only the day markers still get written (and a revive, which ends it).
-        if (dead && name != "DAY_START" && name != "DAY_END" && name != "DAY_ELIGIBILITY" && name != "REVIVED")
+        // Dead for the rest of the day: only the day markers, revives, apparatus pull, and errors still get recorded.
+        if (dead && name != "DAY_START" && name != "DAY_END" && name != "DAY_ELIGIBILITY" && name != "REVIVED"
+            && name != "APPARATUS_PULLED" && name != "SANITY_ERROR")
         {
             return;
         }
@@ -388,10 +397,14 @@ internal static class Telemetry
         // Probes still open, the day's profile and opportunities, which symptoms could have played (EligibilityLog),
         // then the day summary.
         Reactions.Flush("day ended");
-        Insights.WriteDay(day);
+        if (FileWanted)
+        {
+            Insights.WriteDay(day);
+        }
         Event("DAY_ELIGIBILITY", day, EligibilityLog.Summary());
         Event("DAY_END", day, summary);
         Flush();
+        EligibilityLog.ReportToDayStats();
         DayStats.EndDay(ended, secondsOnMoon > 0f ? frames / secondsOnMoon : 0f, minFps < 9999f ? minFps : 0f);
 
         // One line per day in the normal BepInEx log too, for a quick look.
@@ -524,7 +537,7 @@ internal static class Telemetry
         string symptomsOn = string.Join(" ", SanityDirector.Symptoms.Select(s => $"{s.ConfigKey}={(s.Enabled ? 1 : 0)}"));
         // Each symptom's card: lowest tier / base weight / recovery seconds.
         string cards = string.Join(" ", SanityDirector.Symptoms.Select(s => Invariant($"{s.ConfigKey}={s.MinTier}/w{s.BaseWeight}/r{s.RecoverySeconds}")));
-        string detail = Invariant($"mod {version}; dials drain {Plugin.DrainMultiplier.Value} recovery {Plugin.RecoveryMultiplier.Value}; ")
+        string detail = Invariant($"mod {version}; dials drain {Plugin.DrainMultiplier.Value} recovery {Plugin.RecoveryMultiplier.Value} frequency {Plugin.ScareFrequency.Value}; ")
             + $"debug keys {(Plugin.DebugKeys.Value ? 1 : 0)} readout {(Plugin.ShowReadout.Value ? 1 : 0)}; "
             + Invariant($"phantom loudness {PhantomAudio.Closer:0.##}x closer; ")
             + $"symptoms {symptomsOn}; cards {cards}; tuning {SanityMeter.TuningSummary}; director {SanityDirector.TuningSummary}; weather {Weather.TableSummary}; loot {LootRecovery.TuningSummary}; "
@@ -546,10 +559,10 @@ internal static class Telemetry
         List<string> found = new List<string>();
         try
         {
-            ICollection<string> ids = BepInEx.Bootstrap.Chainloader.PluginInfos.Keys;
+            var ids = BepInEx.Bootstrap.Chainloader.PluginInfos.Keys;
             foreach (string watched in WatchedMods)
             {
-                if (ids.Any(id => id.IndexOf(watched, StringComparison.OrdinalIgnoreCase) >= 0))
+                if (ids.Any(id => id.Contains(watched, StringComparison.OrdinalIgnoreCase)))
                 {
                     found.Add(watched);
                 }
@@ -566,11 +579,11 @@ internal static class Telemetry
     {
         try
         {
-            ICollection<string> ids = BepInEx.Bootstrap.Chainloader.PluginInfos.Keys;
+            var ids = BepInEx.Bootstrap.Chainloader.PluginInfos.Keys;
             List<string> found = new List<string>();
             foreach (string watched in WatchedMods)
             {
-                if (ids.Any(id => id.IndexOf(watched, StringComparison.OrdinalIgnoreCase) >= 0))
+                if (ids.Any(id => id.Contains(watched, StringComparison.OrdinalIgnoreCase)))
                 {
                     found.Add(watched);
                 }
@@ -589,18 +602,18 @@ internal static class Telemetry
         return Symptoms.PresenceSymptom.Active ? Symptoms.PresenceSymptom.DistanceTo(position).ToString("F1", Num) : "";
     }
 
-    // Armed symptoms waiting right now, for the S rows ("FakeLockedDoor+LostTime", empty if none).
+    // Staged debug-test opportunity symptoms waiting right now, for the S rows (empty if none).
     private static string ArmedNow()
     {
-        string armed = "";
+        string staged = "";
         foreach (Symptoms.Symptom symptom in SanityDirector.Symptoms)
         {
-            if (symptom is Symptoms.ArmedSymptom waiting && waiting.IsArmed)
+            if (symptom is Symptoms.OpportunitySymptom waiting && waiting.DebugPending)
             {
-                armed = armed.Length == 0 ? symptom.ConfigKey : armed + "+" + symptom.ConfigKey;
+                staged = staged.Length == 0 ? symptom.ConfigKey : staged + "+" + symptom.ConfigKey;
             }
         }
-        return armed;
+        return staged;
     }
 
     // Compare with last frame: anything that changes the rate gets its own event row.

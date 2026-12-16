@@ -2,15 +2,15 @@ using System.Collections.Generic;
 
 namespace Sanity;
 
-// The debug menu's "what just happened" list: the last events worth reading (symptoms, arming, chains, the Presence,
+// The debug menu's "what just happened" list: the last events worth reading (symptoms, holds, the Presence,
 // reliefs, problems), kept in memory whether telemetry is on or not. Fed by Telemetry.Event.
 internal static class DebugLog
 {
     internal struct Entry
     {
         internal float At;
-        internal string Kind;    // symptom, chain, presence, meter, problem
-        internal string Mark;    // ">" played, "+" armed, "x" dropped/failed, "->" chain, "." detail
+        internal string Kind;    // symptom, presence, meter, problem
+        internal string Mark;    // ">" played, "+" held, "x" dropped/failed, "." detail
         internal string Text;
     }
 
@@ -31,8 +31,8 @@ internal static class DebugLog
         switch (name)
         {
             case "SYMPTOM":
-                kind = detail.Contains("(chain from") ? "chain" : "symptom";
-                mark = kind == "chain" ? "->" : ">";
+                kind = "symptom";
+                mark = ">";
                 break;
             case "SYMPTOM_ARMED":
                 kind = "symptom";
@@ -43,10 +43,6 @@ internal static class DebugLog
             case "SYMPTOM_REJECTED":
                 kind = "symptom";
                 mark = "x";
-                break;
-            case "CHAIN":
-                kind = "chain";
-                mark = detail.EndsWith("played") ? "->" : detail.Contains("didn't play") ? "x" : ".";
                 break;
             case "PRESENCE":
             case "PRESENCE_EVENT":
@@ -105,7 +101,7 @@ internal static class DebugLog
     {
         return name switch
         {
-            "SYMPTOM" or "SYMPTOM_ARMED" or "CHAIN" or "PRESENCE_EVENT" => name == "SYMPTOM_ARMED" ? "armed " : "",
+            "SYMPTOM" or "SYMPTOM_ARMED" or "PRESENCE_EVENT" => name == "SYMPTOM_ARMED" ? "held " : "",
             "SYMPTOM_DROPPED" => "dropped ",
             "SYMPTOM_FAILED" => "failed ",
             "SYMPTOM_REJECTED" => "",

@@ -8,12 +8,9 @@ namespace Sanity.Symptoms;
 // This calls the same game function the Ghost Girl uses (RoundManager.FlickerLights).
 // The function only affects the computer that runs it, and we don't tell anyone else's game,
 // so only this player sees it. It covers every facility light and every flashlight on this screen.
-// Armed (a flicker nobody happens to be facing goes unnoticed): picked by the director inside the facility
-// with the power on, it fires the moment a powered light is unmissable: you look at one (within 12 m, within 30
-// degrees of the centre of your view), or you're standing in one's light (within 6 m and well inside its reach, any
-// direction: a lit room counts even with the bulb off screen); nothing solid in between either way.
-// Waits up to 2 minutes.
-internal sealed class FlickerSymptom : ArmedSymptom
+// Direct ambient symptom: picked by the director only when inside a powered facility AND an unmissable powered
+// light is currently visible (within 12 m in a 30-degree cone, or standing within 6 m and 70% of its range).
+internal sealed class FlickerSymptom : Symptom
 {
     // A powered light this close to your eyes, this near where you look, with nothing solid in between.
     private const float LightRange = 12f;
@@ -40,19 +37,13 @@ internal sealed class FlickerSymptom : ArmedSymptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
+    internal override float BaseWeight => 1.35f;
+
     internal override float RecoverySeconds => 60f;
 
-    protected override float ExpireSeconds => 120f;
-
-    internal override string Waits => "a light you look at or stand in";
-
-    // Nothing lingers: the game's flicker runs on its own.
-    protected override bool Showing => false;
-
-    // Needs: inside the facility, the power on. The light you look at is the moment it waits for.
-    protected override string CantArmReason(PlayerControllerB player)
+    // Needs: inside the facility, power on, and a powered light visible or right overhead right now.
+    internal override string CantPlayReason(PlayerControllerB player)
     {
-        // Facility lights are only around you inside, and only flicker if the facility has power.
         if (!player.isInsideFactory)
         {
             return "not inside";
@@ -71,33 +62,28 @@ internal sealed class FlickerSymptom : ArmedSymptom
         {
             return "no light: none in this interior";
         }
+        if (NearestVisibleLight(player, roundManager, out string lightReason) < 0f)
+        {
+            return lightReason;
+        }
         return "";
     }
 
-    internal override string MomentStatus(PlayerControllerB player)
+    internal override bool TryPlay(PlayerControllerB player, SanityTier tier)
     {
         RoundManager roundManager = RoundManager.Instance;
         if (!player.isInsideFactory || roundManager == null || !FacilityHasPower(roundManager))
         {
-            return "not inside a powered facility";
-        }
-        float distance = NearestVisibleLight(player, roundManager, out string reason, out bool standingIn);
-        return distance >= 0f ? Invariant($"moment here: {(standingIn ? "standing in" : "looking at")} a light {distance:F1} m") : reason;
-    }
-
-    protected override bool TryFire(PlayerControllerB player, SanityTier tier)
-    {
-        RoundManager roundManager = RoundManager.Instance;
-        if (!player.isInsideFactory || roundManager == null || !FacilityHasPower(roundManager))
-        {
+            LastFailure = "not inside a powered facility";
             return false;
         }
-        float distance = NearestVisibleLight(player, roundManager, out _, out bool standingIn);
+        float distance = NearestVisibleLight(player, roundManager, out string lightReason, out bool standingIn);
         if (distance < 0f)
         {
+            LastFailure = lightReason;
             return false;
         }
-        Flick(player, tier, roundManager, distance, standingIn);
+        Flick(tier, roundManager, distance, standingIn);
         return true;
     }
 
@@ -115,17 +101,21 @@ internal sealed class FlickerSymptom : ArmedSymptom
         {
             return reason;
         }
-        roundManager.FlickerLights(tier >= SanityTier.Disturbed, tier == SanityTier.Breaking);
+        bool flashlights = tier >= SanityTier.Disturbed;
+        bool disable = tier == SanityTier.Breaking;
+        roundManager.FlickerLights(flashlights, disable);
+        SpectatorSync.SendFlicker(flashlights, disable);
         Telemetry.Event("FLICKER", distance, Invariant($"chained, {(standingIn ? "standing in" : "looking at")} a light {distance:F1}m away"));
         return "";
     }
 
-    private void Flick(PlayerControllerB player, SanityTier tier, RoundManager roundManager, float light, bool standingIn)
+    private static void Flick(SanityTier tier, RoundManager roundManager, float light, bool standingIn)
     {
         // Uneasy: room lights only. Disturbed: flashlights stutter too. Breaking: flashlights cut out briefly.
         bool flickerFlashlights = tier >= SanityTier.Disturbed;
         bool disableFlashlights = tier == SanityTier.Breaking;
         roundManager.FlickerLights(flickerFlashlights, disableFlashlights);
+        SpectatorSync.SendFlicker(flickerFlashlights, disableFlashlights);
         Telemetry.Event("FLICKER", light, Invariant($"{(standingIn ? "standing in" : "looking at")} a light {light:F1}m away"));
     }
 

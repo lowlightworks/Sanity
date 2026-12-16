@@ -147,7 +147,7 @@ internal sealed class StatsUploader : MonoBehaviour
         {
             return;
         }
-        instance.StartCoroutine(instance.SendAll());
+        instance.StartCoroutine(SendAll());
     }
 
     private void Start()
@@ -155,13 +155,13 @@ internal sealed class StatsUploader : MonoBehaviour
         StartCoroutine(SendOnLaunch());
     }
 
-    private IEnumerator SendOnLaunch()
+    private static IEnumerator SendOnLaunch()
     {
         yield return new WaitForSeconds(FirstTryDelay);
         SendWaiting();
     }
 
-    private IEnumerator SendAll()
+    private static IEnumerator SendAll()
     {
         sending = true;
         try

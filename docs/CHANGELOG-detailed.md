@@ -3,14 +3,77 @@
 The technical version of [CHANGELOG.md](../CHANGELOG.md): what changed, with the numbers and where it lives in the
 code. For how everything works now, see [design.md](design.md).
 
-## 0.0.4 (unreleased)
+## 0.1.0 (2026-12-16)
+
+### New
+- **Dead-player spectating & NGO messaging** (`SanityNet.cs`, `SpectatorSync.cs`, `Patches/ClockPatch.cs`,
+  `Patches/PlayerControllerBPatch.cs`, `Symptoms/MonsterSoundCatalog.cs`):
+  - Lightweight custom message handshake (`Lowlight.Sanity.Hello`, `Lowlight.Sanity.Spectate`, `ProtocolVersion = 1`)
+    over Unity Netcode `CustomMessagingManager` with automatic mixed-lobby standalone fallback and zero traffic while
+    all players are alive.
+  - Mirrors active hallucinations strictly to dead spectators watching that living teammate: world monster sounds,
+    human footsteps, the Presence, facility/flashlight flickers, vanishing items (visuals, lights, audio, and scan node
+    only, never colliders), phantom hit SFX and a 3rd-person `Damage` animation flinch (never sent to living
+    teammates), Lost Time evening sky/sun animation + music cue (with a 1.5 s exit-sync grace window and per-source
+    slot tracking), and Phantom Walkie clicks/death static/relayed audio keyed by `WalkieTalkie.NetworkObjectId`
+    (held or pocketed). Strict teardown runs on camera switch, revive, disconnect, or orbit return.
+- **Scare frequency config dial** (`Plugin.cs`, `SanityDirector.cs`): added `Tuning/ScareFrequency` (`0` to `3`,
+  default `1`) scaling both ambient roll frequency and `quietSeconds` tension buildup linearly while leaving
+  `SanityMeter` drains/recoveries untouched.
+- **Combined & dynamic WeatherRegistry support** (`Weather.cs`):
+  - Stacked `+` weathers stack via diminishing returns (`strongest + 0.5 * extra`, capped at `1.6x` outside and `1.4x`
+    inside, taking max `NightHeadStart`).
+  - Calls `WeatherRegistry.WeatherManager.GetCurrentWeatherName(level, ignoreOverride: true)` with a reflection
+    fallback over active `WeatherManager.Weathers` (`Effect.EffectEnabled`) for uncertain/progressing names (`?`, `/`,
+    `unknown`), refreshing every 5 s and logging `WEATHER_CHANGED` on mid-day switches.
+
+### Changed
+- **Two-lane director & pacing calibration** (`SanityDirector.cs`, `Symptoms/OpportunitySymptom.cs`, `DirectorLayers.cs`):
+  - Replaced `ArmedSymptom.cs` with `OpportunitySymptom.cs` (`FakeLockedDoorSymptom`, `VanishingItemSymptom`,
+    `LostTimeSymptom`). Opportunity symptoms stay out of the random lottery, watch silently for their discrete trigger,
+    and share the director's pacing clock (`ComputePacing`, tier, `ScareFrequency`, `Waves`, `DayMood`, and
+    `Recovery` recovery weight) without wasting failed rolls. `FakeLockedDoorSymptom` stages at most 1 unseen door
+    group with a `120 s` per-door recheck (`OpportunityChance = 0.14f`, `RecoverySeconds = 420f`); `VanishingItemSymptom`
+    rolls per reach with a `45 s` per-item recheck (`OpportunityChance = 0.055f`, `RecoverySeconds = 420f`).
+  - Set `MaxChancePerSecond = 0.024f`, `DepthFloor = 0.22f` (smooth ramp leaving Calm), and `ShipRateMultiplier = 0.25f`.
+  - Moved `FlickerSymptom` back to direct ambient push (`BaseWeight = 1.35f`, `CantPlayReason` verifies a visible
+    powered light via `NearestVisibleLight`); removed `Chains` (`DirectorLayers.cs`, `SanityDirector.cs`) and
+    `PresenceSymptom.TryArmCompanion`; trimmed `PhantomFearSymptom` (`BaseWeight = 0.35f`, `RecoverySeconds = 240f`,
+    `SharedGapSeconds = 150f`) and `PhantomDreadSymptom` (`BaseWeight = 0.35f`, `RecoverySeconds = 420f`).
+  - Blocked `PhantomSoundSymptom` and `PhantomHitSymptom` while inside the ship.
+- **Smart phantom monster sounds** (`Symptoms/PhantomSoundSymptom.cs`, `SanityMeter.cs`):
+  - Removed unseen proximity boosts and the 90-degree misdirection angle while keeping the 8 m same-kind overlap guard.
+  - Added throttled (`0.5 s`) sight/audio detection (`2.5x` weight boost decaying over `180 s`, max age `480 s`),
+    anti-repeat cooldown (`RepeatFloor = 0.1f`, `RepeatRecoverySeconds = 210f`), small-pool holdback (`0.45x` for 1
+    monster, `0.75x` for 2), and soft jumpiness lift (`0.80x` baseline rising to `1.0x` over `150 s` after real
+    detection, fear jump, damage, or nearby teammate death).
+- **Lost time timing for modded days** (`Symptoms/LostTimeSymptom.cs`, `SanityMeter.cs`):
+  - Capped the day-length-scaled landing wait at `MaxMinutesAfterLanding = 10f` real minutes, and changed inside visit
+    tracking to `SanityMeter.CurrentInsideTripSeconds` / `LastCompletedInsideTripSeconds` (`MinInsideSeconds` stays
+    `180 s` on normal/long days and scales down to a `120 s` floor on shorter days).
+- **Anonymous stats v2 & endpoint tabs** (`DayStats.cs`, `StatsUploader.cs`, `tools/stats-endpoint/Code.gs`, `tools/analyze.py`):
+  - Bumped `SchemaVersion = 2` while keeping `NoticeVersion = 1` (no re-prompting). Replaced log-text regex parsing
+    with direct structured ingestion (`NoteInsideTrip`, `NoteSymptom*`, `NoteReaction`, `NoteLostTime`, `NoteSound`,
+    `NoteEligibility`), split quiet controls into `control_inside`/`control_outside`/`control_ship`/`control_calm`,
+    added per-symptom place counts (`played_inside`/`outside`/`ship`) and sound context (`origin`, `pool`, `jumpy`),
+    and dropped obsolete `armed`/`chains`.
+  - Updated `Code.gs` to route packets into spreadsheet tabs named by `a.b.c` version (`0.0.3`, `0.1.0`, `other`).
+- **One-time config reset** (`Plugin.cs`, `thunderstore.toml`): added `Internal/ConfigVersion` (`CurrentConfigVersion = 1`)
+  so upgrading resets tuning/symptom entries to `0.1.0` defaults and clears orphaned keys while preserving
+  `ShareAnonymousStats`. Added `serverside` alongside `clientside` in `thunderstore.toml`.
 
 ### Fixed
-- **Modded moon and interior sources** (`ContentInfo.cs`): the stats asked LethalLevelLoader for `ContentSourceName`,
-  which doesn't exist (the field is `contentSourceName`), so every modded moon and interior was sent as "unknown".
-  Now it reads the content's `ModName` (the mod's own name), then `contentSourceName`. Vanilla content is always
-  "vanilla".
-- **Tools** (`statsdata.py`): a stats export without its header row (a sheet set up or edited by hand) is read too.
+- **Modded moon and interior sources** (`ContentInfo.cs`): reads `ModName` then `contentSourceName` (fixing the old
+  `ContentSourceName` typo); vanilla content always reports `"vanilla"`.
+- **Tools** (`statsdata.py`): reads stats CSV exports even without a header row.
+- **Lifecycle, safety & cleanup** (`SpectatorSync.cs`, `SanityNet.cs`, `SanityMeter.cs`, `SanityDirector.cs`, `DayStats.cs`,
+  `Telemetry.cs`, `Weather.cs`, `PhantomAudio.cs`, `StatsUploader.cs`, `DebugMenu.cs`, `InputWatch.cs`, `Symptoms/*`):
+  - Replaced `?.` / `??` null-conditionals on `UnityEngine.Object` subclasses with explicit `!= null` checks; guarded
+    all `player.gameplayCamera` and `hud.UIAudio` accesses; validated/clamped incoming NGO payload floats and player slots;
+    deduplicated `PresenceSymptom.SetPiece` before running sub-effects; filtered passive wildlife (`DoublewingAI`,
+    `DocileLocustBeesAI`) out of monster jumpiness detection; saved ongoing inside trips if a round ends while inside;
+    gated `Insights` and file-only telemetry behind `FileWanted`; eliminated per-frame closure allocations in `DayStats`
+    and periodic list allocations in `Weather`; resolved all strict `AnalysisLevel=latest` analyzer warnings.
 
 ## 0.0.3 (2026-11-07)
 

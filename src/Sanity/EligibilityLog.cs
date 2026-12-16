@@ -100,6 +100,28 @@ internal static class EligibilityLog
         return Text.ToString();
     }
 
+    // Direct structured report to DayStats at end of day (no string parsing).
+    internal static void ReportToDayStats()
+    {
+        IReadOnlyList<Symptom> symptoms = SanityDirector.Symptoms;
+        EnsureSize(symptoms.Count);
+        for (int i = 0; i < symptoms.Count; i++)
+        {
+            int seconds = (int)(eligibleByTier[i, 1] + eligibleByTier[i, 2] + eligibleByTier[i, 3]);
+            string blocker = "none";
+            float longest = 0f;
+            foreach (KeyValuePair<string, float> entry in blockedBy[i])
+            {
+                if (entry.Value > longest)
+                {
+                    longest = entry.Value;
+                    blocker = entry.Key.Replace('_', ' ');
+                }
+            }
+            DayStats.NoteEligibility(symptoms[i].ConfigKey, seconds, blocker);
+        }
+    }
+
     // A new day: forget yesterday.
     internal static void Reset()
     {
