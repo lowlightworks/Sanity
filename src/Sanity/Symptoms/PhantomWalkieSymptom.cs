@@ -9,7 +9,7 @@ namespace Sanity.Symptoms;
 // Dead air: your walkie clicks on as if a teammate pressed theirs, then nothing (or something), then clicks off.
 // The game's own transmission clicks on your walkie's own speaker, and relayed sounds on its relay speaker at the
 // game's relay volume, exactly as when a teammate presses their button (WalkieTalkie.cs: the start/stop clicks and
-// TransmitOneShotAudio). Only on this computer: nothing is sent, nothing is relayed on, no noise monsters can hear.
+// TransmitOneShotAudio). Living teammates and monsters hear nothing; dead spectators hear the synced walkie audio via SpectatorSync.
 //   Uneasy:    click on, 0.6-1.8 s of nothing, click off (an accidental press).
 //   Disturbed: click on, 2-4 s of something faint, click off: the implied sender's own footsteps (on the floor they're
 //              really standing on), or a soft monster sound (footsteps, chitter, breathing) that fits where they are.
@@ -96,11 +96,12 @@ internal sealed class PhantomWalkieSymptom : Symptom
         {
             return "already playing";
         }
-        if (OwnWalkie(player, poweredOnly: false) == null)
+        WalkieTalkie? walkie = OwnWalkie(player, poweredOnly: false);
+        if (walkie == null)
         {
             return "no walkie";
         }
-        if (OwnWalkie(player, poweredOnly: true) == null)
+        if (!walkie.isBeingUsed)
         {
             return "walkie off";
         }
@@ -222,6 +223,8 @@ internal sealed class PhantomWalkieSymptom : Symptom
         string ended = "";
         bool clickedOff = false;
         float started = Time.time;
+        ulong walkieNetId = walkie.NetworkObject != null ? walkie.NetworkObjectId : 0;
+        bool relayedAudio = false;
         try
         {
             Click(walkie, walkie.startTransmissionSFX, isStart: true);
@@ -252,9 +255,10 @@ internal sealed class PhantomWalkieSymptom : Symptom
                         AudioClip? clip = FootstepClip(surface, out int clipIndex);
                         float dist = Random.Range(OwnStepsMinDistance, OwnStepsMaxDistance);
                         float gain = Relay(walkie, clip, dist, StepVolume);
-                        if (gain > 0f && walkie.NetworkObject != null)
+                        if (gain > 0f && walkieNetId != 0)
                         {
-                            SpectatorSync.SendWalkieRelayStep(walkie.NetworkObjectId, surface, clipIndex, gain);
+                            relayedAudio = true;
+                            SpectatorSync.SendWalkieRelayStep(walkieNetId, surface, clipIndex, gain);
                         }
                         next = WalkInterval + Random.Range(-WalkJitter, WalkJitter);
                     }
@@ -265,9 +269,10 @@ internal sealed class PhantomWalkieSymptom : Symptom
                         float dist = Random.Range(FaintMinDistance, FaintMaxDistance);
                         float vol = sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f;
                         float gain = Relay(walkie, clip, dist, vol);
-                        if (gain > 0f && sound != null && walkie.NetworkObject != null)
+                        if (gain > 0f && sound != null && walkieNetId != 0)
                         {
-                            SpectatorSync.SendWalkieRelayMonster(walkie.NetworkObjectId, sound, clipIndex, gain);
+                            relayedAudio = true;
+                            SpectatorSync.SendWalkieRelayMonster(walkieNetId, sound, clipIndex, gain);
                         }
                         next = sound != null ? Random.Range(sound.MinGap, sound.MaxGap) : 1f;
                         if (sound != null && sound.GapAfterClip && clip != null)
@@ -284,6 +289,17 @@ internal sealed class PhantomWalkieSymptom : Symptom
                         ended = Interrupted(player, walkie);
                     }
                 }
+                if (ended.Length == 0)
+                {
+                    if (walkie != null && walkie.target != null)
+                    {
+                        walkie.target.Stop();
+                    }
+                    if (relayedAudio && walkieNetId != 0)
+                    {
+                        SpectatorSync.SendWalkieStop(walkieNetId);
+                    }
+                }
             }
             else if (ended.Length == 0 && content == Content.Close)
             {
@@ -294,9 +310,10 @@ internal sealed class PhantomWalkieSymptom : Symptom
                     float dist = Random.Range(CloseMinDistance, CloseMaxDistance);
                     float vol = sound != null ? Random.Range(sound.MinVolume, sound.MaxVolume) : 1f;
                     float gain = Relay(walkie, clip, dist, vol);
-                    if (gain > 0f && sound != null && walkie.NetworkObject != null)
+                    if (gain > 0f && sound != null && walkieNetId != 0)
                     {
-                        SpectatorSync.SendWalkieRelayMonster(walkie.NetworkObjectId, sound, clipIndex, gain);
+                        relayedAudio = true;
+                        SpectatorSync.SendWalkieRelayMonster(walkieNetId, sound, clipIndex, gain);
                     }
                     wait = Mathf.Min(Random.Range(CutMinSeconds, CutMaxSeconds), clip.length);
                     for (float t = 0f; t < wait && ended.Length == 0; t += Time.deltaTime)
@@ -340,6 +357,17 @@ internal sealed class PhantomWalkieSymptom : Symptom
         }
         finally
         {
+            if (relayedAudio && ended != "finished")
+            {
+                if (walkie != null && walkie.target != null)
+                {
+                    walkie.target.Stop();
+                }
+                if (walkieNetId != 0)
+                {
+                    SpectatorSync.SendWalkieStop(walkieNetId);
+                }
+            }
             playing = false;
             float lasted = Time.time - started;
             Telemetry.Event("PHANTOM_WALKIE_END", lasted, Invariant($"{ended}{(clickedOff ? "" : " (no release click)")} after {lasted:F1}s"));
@@ -454,6 +482,10 @@ internal sealed class PhantomWalkieSymptom : Symptom
 
     private static bool SomeoneTransmitting(StartOfRound startOfRound)
     {
+        if (startOfRound.allPlayerScripts == null)
+        {
+            return false;
+        }
         foreach (PlayerControllerB other in startOfRound.allPlayerScripts)
         {
             if (other != null && other.isPlayerControlled && other.speakingToWalkieTalkie)
@@ -470,9 +502,7 @@ internal sealed class PhantomWalkieSymptom : Symptom
         senders.Clear();
         int carrying = 0;
         int walls = startOfRound.collidersAndRoomMask;
-        Vector3 eye = player.gameplayCamera != null
-            ? player.gameplayCamera.transform.position
-            : player.transform.position + Vector3.up * 1.6f;
+        Vector3 eye = PlayerUtil.EyeOrigin(player);
         foreach (WalkieTalkie walkie in WalkieTalkie.allWalkieTalkies)
         {
             PlayerControllerB? other = walkie != null && walkie.isBeingUsed ? walkie.playerHeldBy : null;
@@ -605,17 +635,8 @@ internal sealed class PhantomWalkieSymptom : Symptom
     private static AudioClip? FootstepClip(int surface, out int clipIndex)
     {
         clipIndex = 0;
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (startOfRound == null || startOfRound.footstepSurfaces == null || startOfRound.footstepSurfaces.Length == 0)
-        {
-            return null;
-        }
-        if (surface < 0 || surface >= startOfRound.footstepSurfaces.Length)
-        {
-            surface = 0;
-        }
-        AudioClip[]? clips = startOfRound.footstepSurfaces[surface]?.clips;
-        if (clips == null || clips.Length == 0)
+        AudioClip[]? clips = PlayerUtil.FootstepClips(surface, out _);
+        if (clips == null)
         {
             return null;
         }

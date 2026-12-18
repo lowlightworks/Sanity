@@ -15,7 +15,9 @@ namespace Sanity;
 //                    SprintHold: sounds that wait while you sprint).
 //   Symptoms/        one file per symptom; Symptom.cs is the shared template, OpportunitySymptom.cs the "wait for
 //                    the right moment" kind. PhantomAudio plays their sounds.
-//   SanityNet, SpectatorSync: optional dead-player spectating sync over NGO (zero traffic when all alive).
+//   PlayerUtil       shared player, camera, walkie, and footstep lookups reused across modules.
+//   SanityNet, SpectatorSync (.cs, .Senders.cs, .Effects.cs, .Items.cs): optional dead-player spectating sync over
+//                    NGO (zero traffic when all alive; PresenceSymptom also splits across .Audio.cs and .Navigation.cs).
 //   Patches/         hooks into the game's own code (HarmonyX); Compat/ is for optional mods. Safety keeps every
 //                    hook from breaking the game.
 //   Telemetry, Reactions, Insights, EligibilityLog, InputWatch, Diagnostics: the recording behind the development
@@ -45,7 +47,7 @@ public partial class Plugin : BaseUnityPlugin
     internal static ConfigEntry<float> ScareFrequency { get; private set; } = null!;
 
     /// <summary>
-    /// The version plus the commit it was built from, e.g. "0.0.1+f12bc59", so dev builds can be told apart.
+    /// The version plus the commit it was built from, e.g. "0.1.0+&lt;commit&gt;", so dev builds can be told apart.
     /// </summary>
     internal static string BuildVersion
     {

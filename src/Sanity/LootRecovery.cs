@@ -92,7 +92,6 @@ internal static class LootRecovery
 
         if (!onMoon)
         {
-            // First frame of the day.
             onMoon = true;
             dayStartedAt = Time.time;
         }
@@ -169,6 +168,11 @@ internal static class LootRecovery
         Telemetry.Event("SCRAP_SYNC", total, Invariant(
             $"items {values.Length} total {total} at {relative:F1}s after landing (scene now {sceneItems} items worth {sceneTotal}) replaces {(CountSource.Length > 0 ? CountSource : "nothing")}"));
 
+        if (total <= 0 && sceneTotal > 0)
+        {
+            SetCount(startOfRound, sceneTotal, sceneItems, "scene");
+            return;
+        }
         SetCount(startOfRound, total, values.Length, "sync");
     }
 
@@ -188,8 +192,7 @@ internal static class LootRecovery
             return;
         }
 
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        PlayerControllerB? me = networkManager != null ? networkManager.localPlayerController : null;
+        PlayerControllerB? me = PlayerUtil.LocalPlayer();
         if (me != null && Alive(me))
         {
             foreach (EarlyDelivery delivery in early)
@@ -283,7 +286,7 @@ internal static class LootRecovery
         if (haul.Haulers.Contains(me) && Alive(me))
         {
             mine += haulerWeight;
-            role = role.Length > 0 ? "finder+hauler" : "hauler";
+            role = "hauler";
         }
 
         if (mine <= 0f || living <= 0f || !Plugin.ModEnabled.Value)
@@ -295,11 +298,15 @@ internal static class LootRecovery
         string name = item.itemProperties != null ? item.itemProperties.itemName : "item";
 
         // Today's loot isn't counted yet: remember this player's share as it is now, and pay it once the count exists.
-        if (FairShare <= 0f)
+        if (CountSource.Length == 0)
         {
             early.Add(new EarlyDelivery { Name = name, Value = item.scrapValue, Share = share, Role = role });
             Telemetry.Event("LOOT_QUEUED", item.scrapValue, Invariant(
                 $"{name} value {item.scrapValue} share {share * 100f:F0}% ({role}): today's loot not counted yet, paid once it is"));
+            return;
+        }
+        if (FairShare <= 0f)
+        {
             return;
         }
 

@@ -1,7 +1,25 @@
 # Changelog
 
-The nuts and bolts of every version are in the
-[detailed changelog](https://github.com/lowlightworks/Sanity/blob/main/docs/CHANGELOG-detailed.md).
+The full technical breakdown of every version lives in the
+[detailed changelog](https://github.com/lowlightworks/Sanity/blob/main/docs/CHANGELOG-detailed.md) (heavy spoilers).
+
+## 0.2.0 (2026-12-18)
+
+A bigger polish and content pass following the 0.1.0 data. Added a few new ways for the game to mess with you when
+things get rough, gave the stalking experience a full ground-up rework, and did a thorough cleanup pass across the
+whole mod.
+
+### New
+- **New hallucinations:** added facility hazard tricks and ship-related mindgames once your nerves start fraying.
+
+### Changed
+- **Reworked stalking experience:** whatever is following you around is now far more convincing and unpredictable,
+  with better movement, timing, and environmental cues, while showing up a bit less often so it stays unsettling.
+- **Tighter timing and pacing:** physical scares now land faster and cleaner, item tricks behave better around
+  cluttered loot, and flickers and phantom sounds are spaced out a bit more.
+
+...and a thorough bug-fix and cleanup pass under the hood covering spectating edge cases, walkies, mid-round revives,
+and overall stability.
 
 ## 0.1.0 (2026-12-16)
 
@@ -11,57 +29,42 @@ Since it's been a while, I wanted to come back with a noticeable change and not 
 can now see hallucinations of your friends as you spectate them.
 
 ### New
-- **Dead-player spectating:** when you die and spectate a friend, you can now hear and see what they're hallucinating
-  (monster sounds, footsteps, light flickers, the Presence, vanishing items, walkie clicks, fake hits, and fake night
-  skies).
-- **Scare frequency setting:** a new setting in the config (and LethalConfig) to turn hallucinations up or down without
-  messing with how fast your sanity drains or recovers.
+- **Dead-player spectating:** when you die and spectate a friend, you can now hear and see what they're hallucinating.
+- **Scare frequency setting:** a new config option to dial hallucinations up or down independently.
 - **Combined and changing weathers:** stacked weather mods now combine properly, and disguised or mid-day changing
   weathers are picked up automatically.
 
 ### Changed
-- **Better pacing, quieter ship:** hallucinations happen a bit less often overall, phantom monster sounds and fake hits
-  no longer happen inside the ship, and other ship scares are much rarer.
-- **More believable phantom sounds:** sounds now favor monsters you actually saw or heard recently, avoid repeating the
-  same monster back-to-back, and hold back when a moon only has one or two fitting monsters.
-- **Locked doors, vanishing items, and lost time:** spread out locked doors and vanishing items a bit more so they stay
-  surprising, and adjusted lost time so it actually shows up on shorter or longer modded days.
+- **Better pacing, quieter ship:** hallucinations happen a bit less often overall, the ship is much calmer, and monster
+  sounds better match what you've actually run into recently.
+- **Modded day balance:** spread out several hallucinations so they stay surprising on both shorter and longer modded
+  days.
 
 ...and other minor things like bug fixes, modded moon/interior stats fixes, and performance improvements.
 
 ## 0.0.3 (2026-11-07)
 
 ### New
-- Phantom hits now hit like the real thing. Heard a thumper behind you? That's a thumper-sized hit, and a
-  thumper-sized scare.
-- Pulling the apparatus gets to you now: the lights die, your nerves take a hit, and the dark facility wears you down
-  faster on the way out.
-- Anonymous gameplay stats, to help balance the mod. You're told on the main menu and can switch it off with one
-  click. No names, no IDs; everything that's sent is listed in the README.
-- A feedback form and a Discussions page: tell us what got you (links in the README).
+- More convincing physical scares that match real danger.
+- Losing facility power now adds to the tension on the way out.
+- Anonymous gameplay stats to help balance the mod (with a one-click opt-out on the main menu) and feedback links.
 
 ### Changed
-- Locked doors and vanishing loot turn up earlier, and a little more often.
+- Several subtler hallucinations now show up a little earlier and more reliably.
 
 ### Fixed
-- Fixed a few bugs, including lost time showing up too early in the day.
+- Fixed a few bugs, including an outdoor hallucination triggering too early in the day.
 
 ## 0.0.2 (2026-11-06)
 
 ### Changed
-- Sounds and footsteps no longer get lost while you sprint: they wait until you slow down enough to hear them.
-- Lost time reworked: you step out of the facility and it's night, music cue and all. It happens more often, never
-  right in front of you, and sometimes your walkie clicks on right after.
+- Sounds and footsteps now wait until you slow down from sprinting so they don't get drowned out.
+- Reworked one of the rarer outdoor hallucinations so it lands more convincingly.
 
 ## 0.0.1 (2026-11-06)
 
-First public release. Very early and still rough: it's out so it's easy to install and share, not because it's
-finished. Expect rough edges, and balance changes between versions.
+First public release. Early build out for testing and sharing.
 
 ### New
-- A hidden sanity meter for every player. Stay alone in the dark too long and it starts slipping; the ship, your crew
-  and a good haul bring you back.
-- Things start happening that only you can see and hear: lights, sounds, footsteps, a door that won't open... and
-  something that likes to follow you around.
-- Plays nice with popular mods: HUD mods, Lategame Upgrades, weather mods and modded moons.
-- Settings to turn any of it down, or off.
+- Core sanity system with psychological hallucinations that creep in when a run starts going wrong.
+- Compatibility with popular HUD, weather, and moon mods, plus config options to tune or toggle everything.

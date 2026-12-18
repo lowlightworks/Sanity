@@ -8,18 +8,18 @@ namespace Sanity.Symptoms;
 
 // Phantom hits. Something hits you, never out of silence: an attack sound behind you (no sound, no hit; a monster that
 // attacks without killing outright, MonsterSoundCatalog.Attackers), then that monster's own hit, once: the damage it
-// really does in the game (Hits). With the Presence it's the Presence's mask, right after its step behind you; after a
-// rush of footsteps it's a person (a shovel's 20). A monster that only kills, or hits for more than can be shown,
+// really does in the game (Hits). When triggered by the Presence, it lands as a person's hit (a shovel's 20) at the
+// end of its closing sprint. A monster that only kills, or hits for more than can be shown,
 // doesn't fake a hit. The hit is the game's own hit package: the HUD hit animation and red tint, the damage sound,
-// visor cracks, a camera shake (big for hits of 20 or more), the body flinch, and a fear spike sized to the hit (0.6
-// from 30 damage, 0.45 around 20, 0.3 for 10 or less). The health it takes is shown as gone (the HUD, and HUD mods that
+// visor cracks, a camera shake (big for hits of 20 or more), the body flinch, and a fear spike sized to the hit (0.75
+// from 30 damage, 0.6 around 20, 0.5 for 10 or less). The health it takes is shown as gone (the HUD, and HUD mods that
 // draw health: LethalHUD, GeneralImprovements, show your real health minus this lost amount), held for 10 s after the
-// hit, then it creeps back 5 HP a second, five times the game's own regeneration (it must come back, but not so fast it
-// looks fake). Real damage stacks on top (real 100, 25 lost: shows 75; a real 20 hit: real 80, shows 55) and restarts
+// hit, then it creeps back at ~40 HP a second (fast enough to clear cleanly after the hold, without snapping all at
+// once). Real damage stacks on top (real 100, 25 lost: shows 75; a real 20 hit: real 80, shows 55) and restarts
 // the 10 s hold; real healing raises the shown value by the same amount. It never shows below 26 (the game's critical-
 // injury effects start under 20, and we don't fake those): if real damage would take it there, the lie shrinks instead,
 // and at real health under 26 the truth shows. Cleared when you die, leave the moon or are revived.
-// Real health is never touched: nothing other players or mods can see changes.
+// Real health is never touched; living teammates see nothing, while dead spectators hear the hit and see the 3rd-person flinch via SpectatorSync.
 internal sealed class PhantomHitSymptom : Symptom
 {
     private const int LowestShownHealth = 26;
@@ -27,18 +27,20 @@ internal sealed class PhantomHitSymptom : Symptom
     private const int BigShakeFrom = 20;                // hits this big shake the camera hard
     private const float RealDamageQuietSeconds = 30f;   // no real damage for this long
     private const float HighFear = 0.4f;                // the game's own "high fear" line
-    // The fear spike when the hit lands, by how hard it hit: a big hit is terrifying, a scratch is a jolt.
+    // The fear spike when the hit lands, by how hard it hit: even a light hit crosses the game's 0.40 high-fear cue
+    // (0.5 matches close mob jumps; 0.6 crosses the 0.50 heartbeat line; 0.75 crosses 0.70 high-action like a Thumper
+    // charge, staying below 0.90 dread).
     private const int HardHit = 30;                     // thumper, hoarding bug, hygrodere
-    private const float HardHitFear = 0.6f;             // the game's level for spotting a Bracken
-    private const float HitFear = 0.45f;                // around 20 (baboon hawk, a person): where high fear starts
+    private const float HardHitFear = 0.75f;            // Thumper charge level (above 0.70 high-action, below 0.90 dread)
+    private const float HitFear = 0.6f;                 // around 20 (baboon hawk, a person): crosses 0.50 heartbeat
     private const int LightHit = 10;                    // snare flea, butler, sapsucker, puma
-    private const float LightHitFear = 0.3f;
-    private const float CauseLead = 0.5f;               // the cause sound comes this long before the hit
-    private const float CauseMinDistance = 2f;
-    private const float CauseMaxDistance = 3.5f;
+    private const float LightHitFear = 0.5f;            // crosses 0.40 high-fear cue (matches close mob jumps)
+    private const float CauseLead = 0.15f;              // delay between the attack/trigger sound and the hit landing
+    private const float CauseMinDistance = 1.5f;
+    private const float CauseMaxDistance = 2.5f;
     private const float FlinchSyncHold = 1.2f;          // your animation updates to others wait this long after it
     private const float HoldSeconds = 10f;              // shown as lost this long after a phantom hit or real damage
-    private const float CreepSeconds = 0.2f;            // then 1 HP back this often: 5x the game's own regen (1 HP/s)
+    private const float CreepSeconds = 0.025f;          // then 1 HP back every 0.025 s (~40 HP/s, frame-rate independent)
 
     // What a phantom hit can imitate when there's no attack sound to name it: a person (the shovel's hit).
     internal const string Person = "a person";
@@ -60,10 +62,10 @@ internal sealed class PhantomHitSymptom : Symptom
 
     private static bool playing;
 
-    // The health taken on screen right now (shown = real - lost), when the last fake hit landed, and the creep's clock.
+    // The health taken on screen right now (shown = real - lost), when the last fake hit landed, and the creep accumulator.
     private static int lost;
     private static float lastHitAt = -9999f;
-    private static float nextCreep;
+    private static float creepBank;
     private static int lostAtPeak;
 
     // How much is shown for the local player right now: real health minus the lost amount (never below 26 unless the
@@ -96,10 +98,10 @@ internal sealed class PhantomHitSymptom : Symptom
 
     internal static int Lost => lost;
 
-    // Whether a hit imitating this one could land right now (for the Presence, before it steps up behind you).
+    // Whether a hit imitating this one could land right now (for the Presence, which holds PhantomAudio itself).
     internal bool CanHitAs(PlayerControllerB player, string imitating)
     {
-        return CantPlayReason(player).Length == 0 && Hits.TryGetValue(imitating, out int damage)
+        return Enabled && CanLandHitReason(player).Length == 0 && Hits.TryGetValue(imitating, out int damage)
             && damage <= Shown(player.health) - LowestShownHealth;
     }
 
@@ -124,10 +126,28 @@ internal sealed class PhantomHitSymptom : Symptom
 
     internal override float RecoverySeconds => 180f;
 
-    // Needs: not in the ship, room above 26 on the shown health, no real damage for 30 s, fear below 0.4, not already running.
+    // Needs: not in the ship, room above 26 on the shown health, no real damage for 30 s, fear below 0.4, not already
+    // running, and no other phantom sound currently holding the audio slot.
     internal override string CantPlayReason(PlayerControllerB player)
     {
-        if (StartOfRound.Instance == null || HUDManager.Instance == null)
+        string reason = CanLandHitReason(player);
+        if (reason.Length > 0)
+        {
+            return reason;
+        }
+        if (PhantomAudio.IsPlaying)
+        {
+            return "busy: another phantom sound is playing";
+        }
+        return "";
+    }
+
+    // Conditions required for a hit to land, without the PhantomAudio busy check so Presence (which holds PhantomAudio
+    // itself) can check CanHitAs and trigger a climax hit cleanly.
+    private static string CanLandHitReason(PlayerControllerB player)
+    {
+        StartOfRound startOfRound = StartOfRound.Instance;
+        if (startOfRound == null || HUDManager.Instance == null)
         {
             return "no round";
         }
@@ -152,9 +172,9 @@ internal sealed class PhantomHitSymptom : Symptom
         {
             return Invariant($"recent damage: {SanityMeter.SecondsSinceDamage:F0} s ago (needs {RealDamageQuietSeconds:F0})");
         }
-        if (StartOfRound.Instance.fearLevel >= HighFear)
+        if (startOfRound.fearLevel >= HighFear)
         {
-            return Invariant($"fear: {StartOfRound.Instance.fearLevel:F2} (needs below {HighFear})");
+            return Invariant($"fear: {startOfRound.fearLevel:F2} (needs below {HighFear})");
         }
         return "";
     }
@@ -164,7 +184,7 @@ internal sealed class PhantomHitSymptom : Symptom
         return Start(player, tier, withCause: true, why: "");
     }
 
-    // Also used by the Presence, which plays its own sound first: "imitating" names what hits you (the Presence's mask).
+    // Also used by the Presence at the end of its closing sprint: "imitating" names what hits you (Person).
     internal bool Start(PlayerControllerB player, SanityTier tier, bool withCause, string why, string imitating = Person)
     {
         HUDManager hud = HUDManager.Instance;
@@ -184,8 +204,8 @@ internal sealed class PhantomHitSymptom : Symptom
         }
 
         // The attack sound picks the monster (only ones whose hit fits); with no sound, it's a person's hit.
-        // A hit never comes out of silence: on its own it needs its attack sound (no sound, no hit); from a chain or
-        // the Presence, the sound came just before (the rush of steps, the Presence's step behind you).
+        // A hit never comes out of silence: on its own it needs its attack sound (no sound, no hit); from the
+        // Presence, its closing sprint just happened behind you.
         string cause = why;
         if (withCause)
         {
@@ -203,15 +223,15 @@ internal sealed class PhantomHitSymptom : Symptom
             return false;
         }
         playing = true;
-        Telemetry.Event("PHANTOM_HIT", damage, Invariant(
-            $"as {who} hit {damage} (shown {before} -> {before - damage}, real {player.health}) cause {cause}"));
-        DayStats.NoteHit(who, damage);
-        if (!PhantomAudio.Run(Run(player, hud, damage, tier == SanityTier.Breaking, withCause ? CauseLead : 0.1f)))
+        if (!PhantomAudio.Run(Run(player, hud, damage, tier == SanityTier.Breaking)))
         {
             playing = false;
             LastFailure = "nothing to run it on";
             return false;
         }
+        Telemetry.Event("PHANTOM_HIT", damage, Invariant(
+            $"as {who} hit {damage} (shown {before} -> {before - damage}, real {player.health}) cause {cause}"));
+        DayStats.NoteHit(who, damage);
         return true;
     }
 
@@ -219,10 +239,13 @@ internal sealed class PhantomHitSymptom : Symptom
     {
         lost = 0;
         lostAtPeak = 0;
+        creepBank = 0f;
+        lastHitAt = -9999f;
+        flinchUntil = -9999f;
     }
 
-    // After the hold, the shown health creeps back 5 HP a second (5x the game's regen, its own UI update, no hit
-    // animation). Real damage restarts the hold. Not while a hit is still landing.
+    // After the hold, the shown health creeps back ~40 HP a second (1 HP per 0.025 s, frame-rate independent, using
+    // the game's own UI update with no hit animation). Real damage restarts the hold. Not while a hit is still landing.
     internal override void Watch(PlayerControllerB player)
     {
         if (lost <= 0 || playing)
@@ -237,18 +260,21 @@ internal sealed class PhantomHitSymptom : Symptom
         float quiet = Mathf.Min(Time.time - lastHitAt, SanityMeter.SecondsSinceDamage);
         if (quiet < HoldSeconds)
         {
-            nextCreep = Time.time + CreepSeconds;
+            creepBank = 0f;
             return;
         }
-        if (Time.time < nextCreep)
+        creepBank += Time.deltaTime;
+        int heal = (int)(creepBank / CreepSeconds);
+        if (heal <= 0)
         {
             return;
         }
-        nextCreep = Time.time + CreepSeconds;
-        lost--;
+        creepBank -= heal * CreepSeconds;
+        lost = Mathf.Max(0, lost - heal);
         hud.UpdateHealthUI(player.health, hurtPlayer: false);   // the HUD hook shows real - lost (the truth at 0)
         if (lost <= 0)
         {
+            creepBank = 0f;
             Telemetry.Event("PHANTOM_HIT_HEALED", lostAtPeak, Invariant($"{lostAtPeak} crept back; health shown {player.health} (real)"));
             lostAtPeak = 0;
         }
@@ -259,6 +285,9 @@ internal sealed class PhantomHitSymptom : Symptom
     {
         lost = 0;
         lostAtPeak = 0;
+        creepBank = 0f;
+        lastHitAt = -9999f;
+        flinchUntil = -9999f;
     }
 
     // An attack sound behind you just before the hit, from a monster that fits here (the Attackers catalog) and whose
@@ -279,13 +308,13 @@ internal sealed class PhantomHitSymptom : Symptom
         return played ? what : "none";
     }
 
-    private static IEnumerator Run(PlayerControllerB player, HUDManager hud, int damage, bool breaking, float lead)
+    private static IEnumerator Run(PlayerControllerB player, HUDManager hud, int damage, bool breaking)
     {
         int real = player.health;
         string ended = "landed";
         try
         {
-            for (float t = 0f; t < lead; t += Time.deltaTime)
+            for (float t = 0f; t < CauseLead; t += Time.deltaTime)
             {
                 yield return null;
             }
@@ -298,6 +327,7 @@ internal sealed class PhantomHitSymptom : Symptom
             lost += damage;
             lostAtPeak = Mathf.Max(lostAtPeak, lost);
             lastHitAt = Time.time;
+            creepBank = 0f;
             hud.SetCracksOnVisor(player.health);           // the HUD hook shows real - lost
             hud.UpdateHealthUI(player.health, hurtPlayer: true);
             Compat.LethalHudCompat.OnFakeHit(player);
@@ -325,8 +355,8 @@ internal sealed class PhantomHitSymptom : Symptom
 
     // What the game's own DamagePlayer does to you locally after a hit: the body flinch (the "Damage" animation and the
     // quick special-animation blend your arms show) and the adrenaline kick (a hit of 10 or more gives back stamina:
-    // damage / 125 of the sprint meter). Teammates would see the flinch through the animation sync, so that waits
-    // (HoldAnimationSync); nothing else is sent.
+    // damage / 125 of the sprint meter). Living teammates never see the flinch (HoldAnimationSync blocks vanilla sync);
+    // dead spectators see the flinch via SpectatorSync.
     private static void Flinch(PlayerControllerB player, int damage)
     {
         if (damage >= 10)
@@ -354,16 +384,7 @@ internal sealed class PhantomHitSymptom : Symptom
         {
             return;
         }
-        SanityMeter.PhantomJump = true;
-        try
-        {
-            player.JumpToFearLevel(level);
-        }
-        finally
-        {
-            SanityMeter.PhantomJump = false;
-        }
-        SanityMeter.NotePhantomJump();
+        SanityMeter.TriggerPhantomFear(player, level);
     }
 
     private static bool Interrupted(PlayerControllerB player, HUDManager hud, int real)

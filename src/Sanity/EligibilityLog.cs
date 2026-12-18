@@ -100,7 +100,7 @@ internal static class EligibilityLog
         return Text.ToString();
     }
 
-    // Direct structured report to DayStats at end of day (no string parsing).
+    // Direct structured report to DayStats at end of day.
     internal static void ReportToDayStats()
     {
         IReadOnlyList<Symptom> symptoms = SanityDirector.Symptoms;

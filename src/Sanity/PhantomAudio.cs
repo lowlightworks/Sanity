@@ -106,12 +106,9 @@ internal sealed class PhantomAudio : MonoBehaviour
         return source;
     }
 
-    // A coroutine: a function Unity runs a bit at a time. "yield return WaitForSeconds" pauses it
-    // without freezing the game, so repeats can be spaced out over a few seconds.
     private static IEnumerator PlayMonster(PlayerControllerB player, MonsterSound sound, AudioClip[] clips,
                                            AudioSource? template, Vector3[] positions)
     {
-        // Everything inside "try" is guaranteed to be cleaned up by "finally", even if something fails.
         GameObject? host = null;
         float started = Time.time;
         try

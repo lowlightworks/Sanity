@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Generic;
 using GameNetcodeStuff;
 using UnityEngine;
 using UnityEngine.AI;
@@ -5,113 +7,161 @@ using static System.FormattableString;
 
 namespace Sanity.Symptoms;
 
-// The Presence. One roll in the lottery; once rolled, a whole episode runs on its own, alongside the normal rolls:
-// something is there for a while. A point on walkable floor that moves like a creature would (along real paths, at your
-// pace), is never seen, and is the source of what you hear.
-//   Uneasy:    it passes or circles 8-12 m away (repositioning now and then, unseen): footsteps.
-//   Disturbed: it follows 5-8 m behind on the path you walked, keeping your pace (it walks when you walk, runs when
-//              you run, stops when you stop: your measured speed, so speed upgrades are matched).
-//   Breaking:  it closes in to 2.5-4 m and ends in a set piece of 2-3 things in a row (a last rush, its voice right
-//              behind you, the lights, dread, hits), then it's gone (a peak: the crisis passes, the director rests).
-// Any tier: passing a powered light you can see makes the lights flicker (at most twice an episode).
-// Turn toward its steps and they stop; a moment later its mask speaks from there (a monster that fits this moon and
-// area, imitated all episode), or, if it's "a person", your walkie may click. Then it relocates out of sight. If the
-// spot is in clear view, the voice comes from just out of sight near it. A mask also speaks once on its own, 10-25 s
-// in.
-// Its steps are its mask's: a person's footsteps; a monster's own footsteps if it has them (bunker spider, Butler,
-// giant sapsucker, puma), else its own sound every few seconds as it moves (no human steps for a monster). It moves in
-// bursts like a creature: 7-14 steps then a pause; at least 5 once it starts (no 2-3 step fragments); never sprinting
-// more than 5-8 steps in a row (a long sprint unseen in any direction doesn't ring true).
-// Never seen: in clear view within 30 m it freezes and goes silent; seen for over a
-// second within 15 m, it relocates the next moment you're not looking. It holds the phantom-sound slot for the
-// episode, so there are never two sources of phantom footsteps at once. Ends if you die, leave, go into the ship or
-// change area, or a teammate comes within 8 m (company scares it off). Cooldown 2 minutes after an episode.
-// Debug: ShowPresence (config) draws a red ball where it is.
-internal sealed class PresenceSymptom : Symptom
+// The Presence: an unseen person shadowing you through the facility or outside in the dark (15-28 s).
+// Purely human/environmental (never imitates monsters): floor-accurate footsteps, dragging steps, gear foley,
+// 3D walkie/flashlight clicks, and real-world audio at nearby unseen doors, vents, steam valves, and powered bulbs.
+//   - Immediate opening cue (0.1-0.3 s) so the first moments hook immediately.
+//   - Flanking & pace-matched stalking across shifting personality waves (Cautious, Stalker, Surging).
+//   - "One step too late": sudden stops trigger 1 extra step 0.25-0.45 s later, then silence.
+//   - Retreating steps on turn: looking toward it triggers 3-5 brisk retreating steps around cover (max 2/episode),
+//     optionally punctuated by a door creak or localized bulb flicker. Never freezes invisibly in open view.
+//   - Breaking climax: 3-beat choreographed coroutine (local flicker + closing sprint -> PhantomHit or shove whiff ->
+//     PhantomDread fear spike) with a single SanityDirector.Peak("presence") at the end.
+internal sealed partial class PresenceSymptom : Symptom
 {
-    private const float CooldownSeconds = 120f;
+    internal enum FoleyKind : byte
+    {
+        DragFoot = 0,
+        Jump = 1,
+        LandSoft = 2,
+        Grab = 3,
+        Shove = 4,
+        SteelDoorOpen = 5,
+        SteelDoorClose = 6,
+        WoodDoorOpen = 7,
+        WoodDoorClose = 8,
+        CreakDoorMetal = 9,
+        CreakDoorWood = 10,
+        ShutDoorMetal = 11,
+        ShutDoorWood = 12,
+        WaterSplash = 13,
+        VentCrawl = 14,
+        ValveTwist = 15,
+        ValveCrack = 16,
+        FlashlightClick = 17,
+        WalkieStart = 18,
+        WalkieStop = 19,
+        DoorRattle = 20,
+    }
+
+    private enum Personality
+    {
+        Cautious,
+        Stalker,
+        Surging,
+    }
+
+    private enum Wave
+    {
+        Observe,
+        Stalk,
+        Surge,
+    }
+
+    private enum State
+    {
+        Active,
+        LateStepHold,
+        Retreat,
+        Withdraw,
+        Climax,
+    }
+
+    private const float CooldownSeconds = 210f;
     private const float TeammateRadius = 8f;
     private const float SeenRange = 30f;
-    private const float RelocateIfSeenWithin = 15f;
-    private const float RelocateAfterSeen = 1f;
-    private const float RepathSeconds = 0.4f;
-    // Its steps keep a person's rhythm (the game's footstep cadence, as phantom steps use), whatever its speed. One
-    // step per distance travelled would make ~6 steps a second at a running player's pace.
-    private const float WalkInterval = 0.5f;
-    private const float RunInterval = 0.32f;
-    private const float StepJitter = 0.04f;
-    private const float RunSpeed = 5.5f;              // above this (m/s) its steps are sprint steps
-    private const float FlickerRange = 6f;
-    private const float FlickerGap = 25f;
-    private const int MaxFlickers = 2;
-    private const float TurnAngle = 50f;
-    private const float PersonChance = 0.4f;
-    private const int MinBurstSteps = 5;
-    private const float VoiceLoudness = 1.4f;        // its voice is louder still than other phantoms (it must be heard)
-    private const float StartBurstDistance = 3.5f;   // it only sets off if it has at least this far to go
-
-    private enum Phase
-    {
-        Stalk,
-        Follow,
-        CloseIn,
-        Withdraw,
-    }
+    private const float RepathSeconds = 0.35f;
+    private const float TurnAngle = 55f;
+    private const float TurnMaxDistance = 22f;
+    private const int MaxTurnRetreats = 2;
+    private const float RunSpeed = 5.2f;
+    private const float WalkStride = 0.78f;
+    private const float RunStride = 1.05f;
+    private const float MinWalkStepGap = 0.36f;
+    private const float MinRunStepGap = 0.25f;
+    private const float FlickerRadius = 9f;
+    private const float FlickerGap = 10f;
+    private const int MaxFlickers = 3;
 
     private static PresenceSymptom? instance;
 
-    // Your pace (flat m/s, smoothed), measured every frame.
+    // Player pace tracking.
     private static float playerSpeed;
+    private static float recentPeakSpeed;
     private static Vector3 lastPlayerPosition;
     private static bool hasLastPosition;
 
-    // The episode.
+    // Active episode state.
     private static bool active;
+    private static int episodeId;
     private static float endedAt = -9999f;
-    private static Phase phase;
+    private static Personality personality;
+    private static Wave wave;
+    private static State state;
     private static Vector3 position;
     private static bool inside;
+    private static bool navAnchored;
     private static float startedAt;
     private static float endsAt;
+    private static float nextWaveAt;
     private static float nextRepath;
-    private static float nextReposition;
+    private static float nextGoalAt;
+    private static float nextEnvCueAt;
+    private static float pauseUntil;
+    private static float flankSide = 1f;
+    private static Vector3 goalPoint;
+    private static bool hasGoal;
+
+    // Navigation & footsteps.
     private static readonly NavMeshPath Path = new NavMeshPath();
     private static Vector3[] corners = System.Array.Empty<Vector3>();
     private static int corner;
-    private static float stepBank;
-    private static int steps;
-    private static float seenFor;
-    private static bool silencedByTurn;
-    private static float voiceAt = -1f;
-    private static float resumeAt = -1f;
+    private static float strideMoved;
+    private static float lastStepAt = -9999f;
+    private static int resolvedSurface;
+    private static Vector3 lastSurfacePos;
+    private static bool hasResolvedSurface;
+
+    // Sight, turn, and stop-late tracking.
+    private static bool hasPlayedAudio;
+    private static float lastAudioAt = -9999f;
+    private static int turnRetreats;
+    private static int retreatStepsLeft;
+    private static float retreatEndsAt;
+    private static bool retreatPunctuated;
+    private static float lateStepAt = -1f;
+    private static float lateStepHoldUntil = -1f;
+    private static float lastLateStepAt = -9999f;
+    private static bool lateStepPlayed;
+
+    // Environmental cooldowns.
     private static int flickers;
     private static float lastFlicker = -9999f;
+    private static float lastDoorAt = -9999f;
+    private static int doorCues;
+    private static float lastVentAt = -9999f;
+    private static int ventCues;
+    private static float lastValveAt = -9999f;
+    private static int valveCues;
+
+    // Audio sources & cached vanilla assets.
     private static AudioSource? feet;
-    private static MonsterEntry? mask;
-    private static EnemyAI? maskExample;
-    private static MonsterSound? maskVoice;
-    private static AudioClip[]? maskClips;
-    private static MonsterSound? idleVoice;           // its idle sound (the unprompted voice)
-    private static AudioClip[]? idleClips;
-    private static MonsterSound? maskSteps;           // the mask's own footsteps, if it has them
-    private static AudioClip[]? maskStepClips;
-    private static MonsterSound? maskCue;             // else the sound it makes as it moves
-    private static AudioClip[]? maskCueClips;
-    private static float nextMonsterStep;
-    private static float nextCue;
-    private static float idleVoiceAt;
-    private static string log = "";
+    private static readonly List<GameObject> TransientAudio = new List<GameObject>();
 
-    // Moving in bursts.
-    private static bool inBurst;
-    private static int burstSteps;
-    private static int burstTarget;
-    private static int burstRunSteps;
-    private static int burstRunLimit;
-    private static float pauseUntil;
+    // Per-round cached scene fixtures & prefab clips (refreshed lazily when map seed changes).
+    private static int cachedSeed = -1;
+    private static DoorLock[] cachedDoors = System.Array.Empty<DoorLock>();
+    private static EntranceTeleport[] cachedEntrances = System.Array.Empty<EntranceTeleport>();
+    private static SteamValveHazard[] cachedValves = System.Array.Empty<SteamValveHazard>();
+    private static bool cachedItemClips;
+    private static AudioClip[]? flashlightClips;
+    private static AudioSource? flashlightTemplate;
+    private static AudioClip[]? walkieStartClips;
+    private static AudioClip[]? walkieStopClips;
+    private static AudioSource? walkieTemplate;
 
-    // Debug: a red ball where it is (config ShowPresence).
     private static GameObject? marker;
+    private static Material? markerMaterial;
 
     internal PresenceSymptom()
     {
@@ -126,7 +176,7 @@ internal sealed class PresenceSymptom : Symptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    internal override float BaseWeight => 0.9f;
+    internal override float BaseWeight => 0.55f;
 
     internal override float RecoverySeconds => 240f;
 
@@ -134,14 +184,11 @@ internal sealed class PresenceSymptom : Symptom
 
     internal static float DistanceTo(Vector3 point) => Vector3.Distance(point, position);
 
-    internal override string RunningState(PlayerControllerB player) => active ? DebugState(player) : "";
+    internal static string LastNotes { get; private set; } = "";
 
-    // Debug observation: with the marker on (ShowPresence) it isn't shy (no freezing or relocating when seen), so you
-    // can watch what it does.
     private static bool Observed => Plugin.ShowPresence.Value;
 
-    // The last few things it did, for the on-screen readout.
-    internal static string LastNotes { get; private set; } = "";
+    internal override string RunningState(PlayerControllerB player) => active ? DebugState(player) : "";
 
     internal override string CantPlayReason(PlayerControllerB player)
     {
@@ -182,8 +229,10 @@ internal sealed class PresenceSymptom : Symptom
             LastFailure = "not now";
             return false;
         }
-        float distance = BandFor(tier, out float max);
-        if (!TryHiddenPoint(player, distance, max, out Vector3 start))
+
+        EnsureSceneCaches(startOfRound);
+
+        if (!TrySpawnPoint(player, startOfRound, tier, out Vector3 start, out bool isNav))
         {
             LastFailure = "no hidden floor near you";
             return false;
@@ -194,113 +243,91 @@ internal sealed class PresenceSymptom : Symptom
             return false;
         }
 
-        // The mask: a monster that fits here, or "a person" (footsteps only).
-        mask = null;
-        maskExample = null;
-        maskVoice = null;
-        maskClips = null;
-        idleVoice = null;
-        idleClips = null;
-        if (Random.value >= PersonChance && PhantomSoundSymptom.PickMask(player, out MonsterEntry entry, out EnemyAI example,
-                                                                         out MonsterSound voice, out AudioClip[] clips))
-        {
-            mask = entry;
-            maskExample = example;
-            maskVoice = voice;
-            maskClips = clips;
-        }
-        // Its voice when you look its way: the monster's cry from the attack list if it has one (hoarding bug screech,
-        // baboon hawk / sapsucker / puma scream: distinctive, the idle ones are easy to miss), else its idle sound.
-        idleVoice = maskVoice;
-        idleClips = maskClips;
-        if (maskExample != null)
-        {
-            MonsterEntry? cry = MonsterSoundCatalog.Find(MonsterSoundCatalog.Attackers, maskExample);
-            AudioClip[]? cryClips = cry != null && cry.Sounds.Length > 0 ? cry.Sounds[0].Clips(maskExample) : null;
-            if (cry != null && cryClips != null && cryClips.Length > 0)
-            {
-                maskVoice = cry.Sounds[0];
-                maskClips = cryClips;
-            }
-        }
-        maskSteps = maskCue = null;
-        maskStepClips = maskCueClips = null;
-        AudioSource? feetTemplate = PhantomStepsSymptom.FootstepTemplate(player, startOfRound);
-        if (mask != null && maskExample != null)
-        {
-            MonsterSound? own = PhantomStepsSymptom.FootstepsOf(mask);
-            AudioClip[]? ownClips = own != null ? own.Clips(maskExample) : null;
-            if (own != null && ownClips != null && ownClips.Length > 0)
-            {
-                maskSteps = own;
-                maskStepClips = ownClips;
-                feetTemplate = own.Source(maskExample);
-                if (feetTemplate == null)
-                {
-                    feetTemplate = maskExample.creatureSFX;
-                }
-            }
-            else
-            {
-                // No footsteps: its rhythmic sound if it has one (chitter, breathing), else its voice.
-                foreach (MonsterSound option in mask.Sounds)
-                {
-                    AudioClip[]? optionClips = option.Clips(maskExample);
-                    if (optionClips != null && optionClips.Length > 0 && (maskCue == null || (option.Rhythmic && !maskCue.Rhythmic)))
-                    {
-                        maskCue = option;
-                        maskCueClips = optionClips;
-                    }
-                }
-                feetTemplate = maskCue != null ? maskCue.Source(maskExample) : null;
-                if (feetTemplate == null)
-                {
-                    feetTemplate = maskExample.creatureVoice;
-                }
-            }
-        }
-
         active = true;
+        episodeId++;
         position = start;
+        navAnchored = isNav;
         inside = player.isInsideFactory;
         startedAt = Time.time;
-        endsAt = Time.time + (tier == SanityTier.Breaking ? Random.Range(40f, 60f) : tier == SanityTier.Disturbed ? Random.Range(45f, 70f) : Random.Range(30f, 45f));
-        phase = tier == SanityTier.Uneasy ? Phase.Stalk : Phase.Follow;
-        corners = System.Array.Empty<Vector3>();
+        float duration = tier == SanityTier.Breaking ? Random.Range(20f, 28f)
+            : tier == SanityTier.Disturbed ? Random.Range(18f, 25f)
+            : Random.Range(15f, 21f);
+        endsAt = Time.time + duration;
+
+        personality = PickPersonality(tier);
+        wave = personality == Personality.Cautious ? Wave.Observe : Wave.Stalk;
+        state = State.Active;
+        nextWaveAt = Time.time + Random.Range(4.5f, 7.5f);
         nextRepath = 0f;
-        nextReposition = Time.time + Random.Range(8f, 14f);
-        stepBank = 0f;
-        steps = 0;
-        seenFor = 0f;
-        silencedByTurn = false;
-        voiceAt = resumeAt = -1f;
-        flickers = 0;
-        log = "";
-        LastNotes = "";
-        inBurst = false;
+        nextGoalAt = 0f;
+        nextEnvCueAt = Time.time + Random.Range(3.5f, 6f);
         pauseUntil = 0f;
-        nextMonsterStep = nextCue = 0f;
-        idleVoiceAt = mask != null ? Time.time + Random.Range(10f, 25f) : float.MaxValue;
+        flankSide = Random.value < 0.5f ? 1f : -1f;
+        hasGoal = false;
+
+        corners = System.Array.Empty<Vector3>();
+        corner = 0;
+        strideMoved = 0f;
+        lastStepAt = -9999f;
+        hasResolvedSurface = false;
+
+        hasPlayedAudio = false;
+        lastAudioAt = -9999f;
+        turnRetreats = 0;
+        retreatStepsLeft = 0;
+        retreatEndsAt = 0f;
+        retreatPunctuated = false;
+        lateStepAt = -1f;
+        lateStepHoldUntil = -1f;
+        lastLateStepAt = -9999f;
+        lateStepPlayed = false;
+
+        flickers = 0;
+        lastFlicker = -9999f;
+        lastDoorAt = -9999f;
+        doorCues = 0;
+        lastVentAt = -9999f;
+        ventCues = 0;
+        lastValveAt = -9999f;
+        valveCues = 0;
+
+        LastNotes = "";
+
+        AudioSource? feetTemplate = PhantomStepsSymptom.FootstepTemplate(player, startOfRound);
         feet = PhantomAudio.CreateSource("Sanity.Presence", feetTemplate, position);
         LastSource = position;
 
-        Telemetry.Event("PRESENCE", Vector3.Distance(player.transform.position, position), Invariant(
-            $"{MaskName} ({(maskSteps != null ? "its footsteps" : maskCue != null ? "its " + maskCue.Name + " as it moves" : "footsteps")}) {Vector3.Distance(player.transform.position, position):F0}m {PhantomPlacement.Side(player, position)} {phase} for {endsAt - startedAt:F0}s"));
+        int id = episodeId;
+        if (!PhantomAudio.Run(OpeningBeatCoroutine(player, id)))
+        {
+            End("no audio host");
+            LastFailure = "nothing to run it on";
+            return false;
+        }
+
+        float dist = Vector3.Distance(player.transform.position, position);
+        Telemetry.Event("PRESENCE", dist, Invariant(
+            $"person ({personality}/{wave}) {dist:F0}m {PhantomPlacement.Side(player, position)} nav={(navAnchored ? 1 : 0)} for {duration:F0}s"));
         return true;
     }
 
-    // ---- Every frame on a moon ----
-
     internal override void Watch(PlayerControllerB player)
     {
-        // Your pace (for matching it), ignoring teleports.
         Vector3 here = player.transform.position;
         if (hasLastPosition && Time.deltaTime > 0f)
         {
-            Vector3 step = here - lastPlayerPosition;
-            step.y = 0f;
-            float speed = step.magnitude < 4f ? step.magnitude / Time.deltaTime : playerSpeed;
-            playerSpeed = Mathf.Lerp(playerSpeed, speed, 1f - Mathf.Exp(-Time.deltaTime / 0.5f));
+            Vector3 delta = here - lastPlayerPosition;
+            delta.y = 0f;
+            float instant = delta.magnitude < 4f ? delta.magnitude / Time.deltaTime : playerSpeed;
+            playerSpeed = Mathf.Lerp(playerSpeed, instant, 1f - Mathf.Exp(-Time.deltaTime / 0.25f));
+            if (instant >= recentPeakSpeed)
+            {
+                recentPeakSpeed = instant;
+            }
+            else
+            {
+                recentPeakSpeed = Mathf.Lerp(recentPeakSpeed, instant, 1f - Mathf.Exp(-Time.deltaTime / 0.45f));
+            }
         }
         lastPlayerPosition = here;
         hasLastPosition = true;
@@ -312,49 +339,6 @@ internal sealed class PresenceSymptom : Symptom
         UpdateMarker();
     }
 
-    private static string MaskName => mask != null ? mask.Name : "a person";
-
-    // For the debug menu.
-    internal static string DebugState(PlayerControllerB player)
-    {
-        if (!active)
-        {
-            float cool = CooldownSeconds - (Time.time - endedAt);
-            return cool > 0f ? Invariant($"gone (cooldown {cool:F0} s)") : "gone";
-        }
-        return Invariant($"{phase}, {MaskName}, {Vector3.Distance(player.transform.position, position):F1} m {PhantomPlacement.Side(player, position)}, {Mathf.Max(0f, endsAt - Time.time):F0} s left{(silencedByTurn ? ", silent (you turned)" : inBurst ? ", moving" : ", still")}");
-    }
-
-    private static void UpdateMarker()
-    {
-        bool want = active && Plugin.ShowPresence.Value;
-        if (want && marker == null)
-        {
-            marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-            marker.name = "Sanity.PresenceMarker";
-            Object.Destroy(marker.GetComponent<Collider>());
-            marker.transform.localScale = Vector3.one * 0.4f;
-            Renderer renderer = marker.GetComponent<Renderer>();
-            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            Shader shader = Shader.Find("HDRP/Unlit");
-            if (shader != null)
-            {
-                Material material = new Material(shader);
-                material.SetColor("_UnlitColor", new Color(1f, 0.1f, 0.1f, 1f));
-                renderer.material = material;
-            }
-        }
-        else if (!want && marker != null)
-        {
-            Object.Destroy(marker);
-            marker = null;
-        }
-        if (marker != null)
-        {
-            marker.transform.position = position + Vector3.up * 1.1f;
-        }
-    }
-
     internal override void ResetDay()
     {
         if (active)
@@ -362,16 +346,34 @@ internal sealed class PresenceSymptom : Symptom
             End("day ended");
         }
         hasLastPosition = false;
+        playerSpeed = 0f;
+        recentPeakSpeed = 0f;
         endedAt = -9999f;
+        cachedSeed = -1;
+        cachedDoors = System.Array.Empty<DoorLock>();
+        cachedEntrances = System.Array.Empty<EntranceTeleport>();
+        cachedValves = System.Array.Empty<SteamValveHazard>();
     }
+
+    internal static string DebugState(PlayerControllerB player)
+    {
+        if (!active)
+        {
+            float cool = CooldownSeconds - (Time.time - endedAt);
+            return cool > 0f ? Invariant($"gone (cooldown {cool:F0} s)") : "gone";
+        }
+        return Invariant($"{personality}/{wave}/{state}, {Vector3.Distance(player.transform.position, position):F1} m {PhantomPlacement.Side(player, position)}, {Mathf.Max(0f, endsAt - Time.time):F0} s left");
+    }
+
+    // ---- Main update loop ----
 
     private static void Run(PlayerControllerB player)
     {
         StartOfRound startOfRound = StartOfRound.Instance;
         string why = player.isPlayerDead ? "died"
             : !SanityMeter.OnMoon ? "left the moon"
-            : player.isInHangarShipRoom ? "you entered the ship"
-            : player.isInsideFactory != inside ? "you changed area"
+            : player.isInHangarShipRoom ? "entered ship"
+            : player.isInsideFactory != inside ? "changed area"
             : startOfRound == null ? "no round"
             : "";
         if (why.Length > 0)
@@ -379,597 +381,414 @@ internal sealed class PresenceSymptom : Symptom
             End(why);
             return;
         }
+
+        if (state == State.Climax)
+        {
+            return;
+        }
+
         float teammate = NearestTeammate(player, startOfRound!);
-        if (phase != Phase.Withdraw && teammate >= 0f && teammate <= TeammateRadius)
+        if (state != State.Withdraw && teammate >= 0f && teammate <= TeammateRadius)
         {
-            Begin(Phase.Withdraw, "company came");
+            BeginWithdraw("company came");
         }
-        if (phase != Phase.Withdraw && (Time.time >= endsAt || SanityMeter.Tier == SanityTier.Calm))
+        if (state != State.Withdraw && (Time.time >= endsAt || SanityMeter.Tier == SanityTier.Calm))
         {
-            Begin(Phase.Withdraw, "time's up");
-        }
-        if (phase == Phase.Follow && SanityMeter.Tier == SanityTier.Breaking && Time.time - startedAt > 8f)
-        {
-            Begin(Phase.CloseIn, "closing in");
+            BeginWithdraw("time's up");
         }
 
         float distance = Vector3.Distance(player.transform.position, position);
-        if (phase == Phase.Withdraw && distance > 22f)
+        if (state == State.Withdraw)
         {
-            End("withdrew");
-            return;
-        }
-        if (phase == Phase.Withdraw && Time.time >= endsAt + 20f)
-        {
-            End("withdrew (time)");
-            return;
-        }
-
-        // Turned toward its steps: it falls silent, then its mask speaks (or your walkie clicks), then it moves off.
-        // Checked before "seen": otherwise turning to face it in the open would only freeze it and the voice would
-        // never come.
-        if (!silencedByTurn && steps >= (maskCue != null ? 1 : 2) && PhantomPlacement.AngleFromLook(player, position) < TurnAngle && distance < 20f)
-        {
-            silencedByTurn = true;
-            inBurst = false;
-            voiceAt = Time.time + Random.Range(0.8f, 1.5f);
-            resumeAt = voiceAt + Random.Range(3f, 6f);
-            Note("you turned toward it");
-        }
-        if (silencedByTurn)
-        {
-            if (voiceAt > 0f && Time.time >= voiceAt)
+            if (distance > 22f || Time.time >= endsAt + 12f)
             {
-                voiceAt = -1f;
-                if (!Observed && Seen(player, distance))
-                {
-                    MoveOutOfSightNear(player);   // the voice comes from just out of sight, never from an empty spot in view
-                }
-                Speak(player);
+                End("withdrew");
+                return;
             }
-            if (Time.time >= resumeAt)
-            {
-                silencedByTurn = false;
-                steps = 0;
-                Relocate(player, "after the voice");
-                if (phase != Phase.Withdraw && Random.value < 0.4f)
-                {
-                    Begin(Phase.Withdraw, "after you turned");
-                }
-            }
+            MoveAlongPath(player, distance, walk: true);
             return;
         }
 
-        // Never seen: freeze in clear view; relocate if watched up close (not while observed with the marker).
-        bool seen = !Observed && Seen(player, distance);
-        seenFor = seen ? seenFor + Time.deltaTime : 0f;
-        if (seen)
+        // Dynamic wave shifts + two-way Breaking adaptation (never a one-way ratchet).
+        UpdateWave(SanityMeter.Tier);
+
+        // Breaking climax trigger: once at Breaking after 6.5 s and close enough (or late in episode).
+        if (SanityMeter.Tier == SanityTier.Breaking && Time.time - startedAt >= 6.5f
+            && (distance <= 6.5f || Time.time >= endsAt - 4.5f))
         {
-            inBurst = false;
-            if (seenFor >= RelocateAfterSeen && distance <= RelocateIfSeenWithin)
+            int id = episodeId;
+            if (PhantomAudio.Run(ClimaxCoroutine(player, id)))
             {
-                Relocate(player, "seen");
+                state = State.Climax;
+                Note("breaking climax started");
+                return;
+            }
+        }
+
+        // Turn toward it after hearing it: 3-5 retreating steps toward unseen cover (max 2 turns).
+        if (state == State.Active && !Observed && hasPlayedAudio && Time.time - lastAudioAt <= 3.0f
+            && PhantomPlacement.AngleFromLook(player, position) < TurnAngle && distance < TurnMaxDistance)
+        {
+            if (turnRetreats < MaxTurnRetreats)
+            {
+                StartTurnRetreat(player, distance);
+            }
+            else if (Seen(player, distance))
+            {
+                BreakLosOrEnd(player, distance);
+                return;
+            }
+        }
+
+        // Active retreat on turn.
+        if (state == State.Retreat)
+        {
+            RunRetreat(player, distance);
+            return;
+        }
+
+        // Never freeze invisibly in open sight.
+        if (!Observed && Seen(player, distance))
+        {
+            BreakLosOrEnd(player, distance);
+            return;
+        }
+
+        // "One step too late" when player stops abruptly from >1.5 m/s to <0.5 m/s.
+        if (state == State.Active && hasPlayedAudio && Time.time - lastAudioAt <= 2.2f
+            && Time.time - lastLateStepAt >= 5f && recentPeakSpeed > 1.5f && playerSpeed < 0.5f)
+        {
+            state = State.LateStepHold;
+            lateStepAt = Time.time + Random.Range(0.25f, 0.45f);
+            lateStepHoldUntil = lateStepAt + Random.Range(1.2f, 2.2f);
+            lateStepPlayed = false;
+            recentPeakSpeed = 0f;
+            lastLateStepAt = Time.time;
+            return;
+        }
+
+        if (state == State.LateStepHold)
+        {
+            if (!lateStepPlayed && Time.time >= lateStepAt)
+            {
+                lateStepPlayed = true;
+                PlaySingleStep(player, sprinting: false);
+                Note("one step too late");
+            }
+            if (Time.time >= lateStepHoldUntil)
+            {
+                state = State.Active;
+                hasGoal = false;
             }
             return;
         }
 
-        // A mask speaks once on its own, while you're not looking its way.
-        if (Time.time >= idleVoiceAt && distance < 18f && phase != Phase.Withdraw)
+        // Periodic environmental & human foley cues while unseen.
+        if (Time.time >= nextEnvCueAt)
         {
-            idleVoiceAt = float.MaxValue;
-            Speak(player, idle: true);
+            nextEnvCueAt = Time.time + Random.Range(4f, 7f);
+            TryEnvironmentOrFoley(player, distance);
         }
 
-        // Erratic: now and then it repositions out of sight (more chances for its moments, harder to predict).
-        if (phase != Phase.CloseIn && Time.time >= nextReposition)
+        if (Time.time >= pauseUntil)
         {
-            nextReposition = Time.time + Random.Range(10f, 18f);
-            if (Random.value < 0.5f)
-            {
-                Relocate(player, "repositioned");
-            }
-        }
-
-        Move(player, distance);
-        TryFlicker(player);
-
-        if (phase == Phase.CloseIn && distance <= 4f)
-        {
-            SetPiece(player);
+            MoveAlongPath(player, distance, walk: wave != Wave.Surge);
         }
     }
 
-    // ---- Moving and stepping ----
-
-    private static void Move(PlayerControllerB player, float distance)
+    private static void UpdateWave(SanityTier tier)
     {
-        Vector3 goal = Goal(player, distance, out float speed);
-        if (Time.time >= nextRepath)
+        if (tier == SanityTier.Breaking && Time.time - startedAt >= 6.5f)
         {
-            nextRepath = Time.time + RepathSeconds;
-            if (NavMesh.CalculatePath(position, goal, NavMesh.AllAreas, Path) && Path.corners.Length > 1)
-            {
-                corners = Path.corners;
-                corner = 1;
-            }
-            else
-            {
-                corners = System.Array.Empty<Vector3>();
-            }
-        }
-        bool pathLeft = corners.Length > 0 && corner < corners.Length;
-        if (phase == Phase.CloseIn)
-        {
-            pauseUntil = 0f;
-        }
-        if (!inBurst)
-        {
-            // Sets off only with somewhere to go, so a burst is never a 2-3 step fragment.
-            if (Time.time < pauseUntil || speed <= 0.2f || !pathLeft || Vector3.Distance(position, goal) < StartBurstDistance)
-            {
-                return;
-            }
-            inBurst = true;
-            burstSteps = 0;
-            burstRunSteps = 0;
-            burstTarget = Random.Range(7, 15);
-            burstRunLimit = Random.Range(5, 9);
-        }
-        else if (speed <= 0.2f)
-        {
-            if (burstSteps >= MinBurstSteps)
-            {
-                EndBurst(Random.Range(0.6f, 1.5f));
-                return;
-            }
-            speed = 2.6f * PaceScale(player);   // finish the burst at a walk
-        }
-        if (speed >= RunSpeed && burstRunSteps >= burstRunLimit && phase != Phase.CloseIn)
-        {
-            EndBurst(Random.Range(1.2f, 2.5f));  // it can't sprint on and on unseen
+            wave = Wave.Surge;
             return;
         }
-        if (!pathLeft)
+        if (wave == Wave.Surge && tier < SanityTier.Breaking && personality != Personality.Surging)
         {
-            EndBurst(0.5f);
+            wave = Wave.Stalk;
+        }
+        if (Time.time < nextWaveAt)
+        {
             return;
         }
 
-        float left = speed * Time.deltaTime;
-        float moved = 0f;
-        while (left > 0f && corner < corners.Length)
+        if (personality == Personality.Cautious)
         {
-            Vector3 to = corners[corner];
-            float span = Vector3.Distance(position, to);
-            if (span <= left)
-            {
-                position = to;
-                left -= span;
-                moved += span;
-                corner++;
-            }
-            else
-            {
-                position = Vector3.MoveTowards(position, to, left);
-                moved += left;
-                left = 0f;
-            }
+            wave = wave == Wave.Observe ? Wave.Stalk : Wave.Observe;
+            nextWaveAt = Time.time + Random.Range(4.5f, 7.5f);
         }
-
-        // Its steps: a person's by distance (one per stride); a monster's own footsteps at its own rhythm; a monster
-        // without footsteps, its sound every few seconds.
-        bool running = speed >= RunSpeed;
-        if (moved <= 0f || feet == null)
+        else if (personality == Personality.Stalker)
         {
-            return;
-        }
-        bool stepped = false;
-        if (maskSteps != null && maskStepClips != null)
-        {
-            if (Time.time >= nextMonsterStep)
-            {
-                nextMonsterStep = Time.time + Random.Range(maskSteps.MinGap, Mathf.Max(maskSteps.MinGap, maskSteps.MaxGap)) * (running ? 0.8f : 1f);
-                PhantomStepsSymptom.PlayMonsterStep(feet, position + Vector3.up * 0.3f, maskSteps, maskStepClips);
-                stepped = true;
-            }
-        }
-        else if (maskCue != null && maskCueClips != null)
-        {
-            if (Time.time >= nextCue)
-            {
-                nextCue = Time.time + Random.Range(2.5f, 5f);   // sparser is too hard to follow
-                PhantomStepsSymptom.PlayMonsterStep(feet, position + Vector3.up * 0.8f, maskCue, maskCueClips);
-                stepped = true;
-            }
-            stepBank += Time.deltaTime;
-            if (stepBank >= (running ? RunInterval : WalkInterval))
-            {
-                stepBank = Random.Range(-StepJitter, StepJitter);
-                CountStep(running);   // the burst still counts its (silent) strides
-            }
+            wave = wave == Wave.Stalk ? Wave.Observe : Wave.Stalk;
+            nextWaveAt = Time.time + Random.Range(4.5f, 7f);
         }
         else
         {
-            stepBank += Time.deltaTime;
-            if (stepBank >= (running ? RunInterval : WalkInterval))
+            if (wave == Wave.Surge)
             {
-                stepBank = Random.Range(-StepJitter, StepJitter);
-                PhantomStepsSymptom.PlayStep(feet, position + Vector3.up * 0.3f, player.currentFootstepSurfaceIndex, running);
-                stepped = true;
+                wave = Wave.Observe;
+                nextWaveAt = Time.time + Random.Range(3.5f, 5.5f);
+            }
+            else
+            {
+                wave = tier >= SanityTier.Disturbed ? Wave.Surge : Wave.Stalk;
+                nextWaveAt = Time.time + (wave == Wave.Surge ? Random.Range(1.8f, 3.2f) : Random.Range(3.5f, 5.5f));
             }
         }
-        if (stepped)
+        Note("wave: " + wave);
+    }
+
+    // ---- Opening beat & retreating / sight ----
+
+    private static IEnumerator OpeningBeatCoroutine(PlayerControllerB player, int id)
+    {
+        float delay = Random.Range(0.1f, 0.3f);
+        for (float t = 0f; t < delay; t += Time.deltaTime)
         {
-            steps++;
-            if (maskCue == null)
+            yield return null;
+            if (!active || id != episodeId || player == null || player.isPlayerDead || !SanityMeter.OnMoon)
             {
-                CountStep(running);
+                yield break;
             }
         }
-    }
-
-    private static void CountStep(bool running)
-    {
-        burstSteps++;
-        if (running)
+        if (state != State.Active)
         {
-            burstRunSteps++;
+            yield break;
         }
-        if (burstSteps >= burstTarget && phase != Phase.CloseIn)
+
+        bool playedEnv = false;
+        if (!navAnchored || Random.value < 0.35f)
         {
-            EndBurst(phase == Phase.Stalk ? Random.Range(1.5f, 4f) : Random.Range(0.8f, 2f));
+            playedEnv = TryOpeningEnvCue(player);
         }
-    }
-
-    private static void EndBurst(float pause)
-    {
-        inBurst = false;
-        pauseUntil = Time.time + pause;
-    }
-
-    // The nearest spot out of your sight around where it is (for its voice when you're looking right at it).
-    private static void MoveOutOfSightNear(PlayerControllerB player)
-    {
-        float height = player.isInsideFactory ? 3f : 6f;
-        for (int attempt = 0; attempt < 12; attempt++)
+        if (!playedEnv)
         {
-            Vector3 direction = Quaternion.AngleAxis(Random.Range(0f, 360f), Vector3.up) * Vector3.forward;
-            if (PhantomPlacement.TrySample(position, position + direction * Random.Range(2f, 6f), height, 1.5f, out Vector3 point)
-                && !Seen(player, Vector3.Distance(player.transform.position, point), point))
+            PlaySingleStep(player, sprinting: false);
+            for (int i = 0; i < 2; i++)
             {
-                position = point;
-                corners = System.Array.Empty<Vector3>();
-                Note("slipped out of sight before its voice");
+                float stepGap = Random.Range(0.36f, 0.48f);
+                for (float t = 0f; t < stepGap; t += Time.deltaTime)
+                {
+                    yield return null;
+                    if (!active || id != episodeId || state != State.Active || player == null || player.isPlayerDead)
+                    {
+                        yield break;
+                    }
+                }
+                NudgeTowardCoverOrSide(player, 0.7f);
+                PlaySingleStep(player, sprinting: false);
+            }
+            Note("opening steps");
+        }
+    }
+
+    private static void StartTurnRetreat(PlayerControllerB player, float distance)
+    {
+        turnRetreats++;
+        state = State.Retreat;
+        retreatStepsLeft = Random.Range(3, 6);
+        retreatEndsAt = Time.time + 2.2f;
+        retreatPunctuated = false;
+        flankSide = -flankSide;
+
+        if (TryPickRetreatPoint(player, out Vector3 target))
+        {
+            goalPoint = target;
+            hasGoal = true;
+            ComputePath(target);
+        }
+        else
+        {
+            Vector3 away = PhantomPlacement.Flat(position - player.transform.position);
+            if (away == Vector3.zero)
+            {
+                away = -PhantomPlacement.LookDirection(player);
+            }
+            goalPoint = position + away * 6f;
+            hasGoal = true;
+            ComputePath(goalPoint);
+        }
+        PlaySingleStep(player, sprinting: true);
+        retreatStepsLeft--;
+        Note(Invariant($"retreating on turn ({turnRetreats}/{MaxTurnRetreats}, {distance:F1}m)"));
+    }
+
+    private static void RunRetreat(PlayerControllerB player, float distance)
+    {
+        if (!retreatPunctuated && Time.time >= retreatEndsAt - 1.5f)
+        {
+            retreatPunctuated = true;
+            if (Random.value < 0.55f)
+            {
+                if (!TryDoorOrEntranceCue(player, nearbyOnly: true) && inside)
+                {
+                    TryLocalFlicker(player);
+                }
+            }
+        }
+
+        MoveAlongPath(player, distance, walk: false, forceRetreat: true);
+        if (retreatStepsLeft <= 0 || Time.time >= retreatEndsAt || (distance > 10f && !Seen(player, distance)))
+        {
+            if (personality == Personality.Cautious && turnRetreats >= MaxTurnRetreats && Random.value < 0.5f)
+            {
+                BeginWithdraw("retreated off");
                 return;
             }
+            state = State.Active;
+            hasGoal = false;
+            pauseUntil = Time.time + Random.Range(1.4f, 2.5f);
         }
-        Relocate(player, "out of sight before its voice");
     }
 
-    // Where it heads, and how fast, for its phase.
-    private static Vector3 Goal(PlayerControllerB player, float distance, out float speed)
+    private static void BreakLosOrEnd(PlayerControllerB player, float distance)
     {
-        Vector3 here = player.transform.position;
-        float walk = 2.6f * PaceScale(player);
-        switch (phase)
+        if (distance < 15f && TryPickRetreatPoint(player, out Vector3 cover))
         {
-            case Phase.Follow:
-            {
-                // On your path, 5-8 m back, at your pace (stopped if you stop; catching up if it fell behind).
-                float want = Mathf.Lerp(5f, 8f, 0.5f);
-                speed = playerSpeed < 0.5f && distance <= 8.5f ? 0f : Mathf.Max(playerSpeed, distance > 9f ? walk * 1.3f : 0f);
-                // No path behind you yet: it holds where it is (never walks straight at you while following).
-                return PhantomStepsSymptom.TryTrailPoint(here, want, out Vector3 onPath, out _) ? onPath : position;
-            }
-            case Phase.CloseIn:
-                speed = Mathf.Max(playerSpeed * 1.2f, walk * 1.4f);
-                return here;
-            case Phase.Withdraw:
-                speed = walk;
-                return position + PhantomPlacement.Flat(position - here) * 15f;
-            default:
-            {
-                // Stalk: circles at 8-12 m, beside or behind you, walking.
-                speed = walk;
-                Vector3 around = Quaternion.AngleAxis(Time.time * 6f % 360f, Vector3.up) * PhantomPlacement.Flat(position - here);
-                if (around == Vector3.zero)
-                {
-                    around = -PhantomPlacement.LookDirection(player);
-                }
-                return here + around * 10f;
-            }
+            position = cover;
+            corners = System.Array.Empty<Vector3>();
+            hasGoal = false;
+            PlaySingleStep(player, sprinting: true);
+            pauseUntil = Time.time + Random.Range(1.0f, 1.8f);
+            Note("ducked out of sight");
+            return;
         }
+        End("spotted in open");
     }
 
-    // Speed upgrades (e.g. Lategame Upgrades' running shoes, any tier) raise the player's base movement speed.
+    // ---- Breaking 3-beat climax coroutine ----
+
+    private static IEnumerator ClimaxCoroutine(PlayerControllerB player, int id)
+    {
+        // Beat 1 (0.0-1.3 s): Localized light flicker + closing sprint behind you.
+        if (player == null || player.isPlayerDead || !SanityMeter.OnMoon)
+        {
+            End("aborted climax");
+            yield break;
+        }
+
+        if (player.isInsideFactory)
+        {
+            string flick = FlickerSymptom.FlickNow(player, SanityTier.Breaking);
+            if (flick.Length > 0)
+            {
+                TryLocalFlicker(player, force: true);
+            }
+        }
+
+        float startDist = Mathf.Clamp(Vector3.Distance(player.transform.position, position), 3.5f, 6.5f);
+        const int sprintSteps = 4;
+        for (int i = 0; i < sprintSteps; i++)
+        {
+            if (!active || id != episodeId || player == null || player.isPlayerDead || !SanityMeter.OnMoon || player.isInHangarShipRoom)
+            {
+                End("aborted climax");
+                yield break;
+            }
+            float tFrac = (float)(i + 1) / sprintSteps;
+            float dist = Mathf.Lerp(startDist, 1.4f, tFrac);
+            Vector3 look = PhantomPlacement.LookDirection(player);
+            Vector3 stepPos = player.transform.position - look * dist;
+            if (NavMesh.SamplePosition(stepPos, out NavMeshHit hit, 1.5f, NavMesh.AllAreas))
+            {
+                stepPos = hit.position;
+            }
+            position = stepPos;
+            PlaySingleStep(player, sprinting: true);
+
+            for (float t = 0f; t < 0.28f; t += Time.deltaTime)
+            {
+                yield return null;
+                if (!active || id != episodeId || player == null || player.isPlayerDead || !SanityMeter.OnMoon)
+                {
+                    End("aborted climax");
+                    yield break;
+                }
+            }
+        }
+
+        // Beat 2 (~1.4 s): PhantomHit as "a person", or shove-whiff + camera shake fallback.
+        bool hitLanded = false;
+        if (SanityDirector.Find("PhantomHit") is PhantomHitSymptom hitSymptom && hitSymptom.CanHitAs(player, PhantomHitSymptom.Person))
+        {
+            hitLanded = hitSymptom.Start(player, SanityTier.Breaking, withCause: false, why: "the presence, right behind you", PhantomHitSymptom.Person);
+        }
+        if (!hitLanded)
+        {
+            Vector3 shovePos = player.transform.position - PhantomPlacement.LookDirection(player) * 1.2f + Vector3.up * 1.2f;
+            PlayFoley(FoleyKind.Shove, shovePos, Random.Range(0.92f, 1.06f), 0.95f);
+            HUDManager hud = HUDManager.Instance;
+            if (hud != null)
+            {
+                hud.ShakeCamera(ScreenShakeType.Small);
+            }
+        }
+
+        // Beat 3 (~1.65 s): Dread fear spike (bypassing Peak("dread")) + audio tail -> single Peak("presence").
+        for (float t = 0f; t < 0.25f; t += Time.deltaTime)
+        {
+            yield return null;
+            if (!active || id != episodeId || player == null || player.isPlayerDead || !SanityMeter.OnMoon)
+            {
+                End("aborted climax");
+                yield break;
+            }
+        }
+
+        if (SanityDirector.Find("PhantomDread") is PhantomDreadSymptom dread && dread.Enabled)
+        {
+            dread.TriggerFromPresence(player);
+        }
+
+        for (float t = 0f; t < 1.2f; t += Time.deltaTime)
+        {
+            yield return null;
+            if (!active || id != episodeId)
+            {
+                yield break;
+            }
+        }
+
+        Note(hitLanded ? "climax: flicker+sprint+hit+dread" : "climax: flicker+sprint+shove+dread");
+        SanityDirector.Peak("presence");
+        End("climax");
+    }
+
+    // ---- Bookkeeping & cleanup ----
+
+    private static Personality PickPersonality(SanityTier tier)
+    {
+        float r = Random.value;
+        if (tier == SanityTier.Uneasy)
+        {
+            return r < 0.6f ? Personality.Cautious : Personality.Stalker;
+        }
+        if (tier == SanityTier.Disturbed)
+        {
+            return r < 0.25f ? Personality.Cautious : r < 0.80f ? Personality.Stalker : Personality.Surging;
+        }
+        return r < 0.10f ? Personality.Cautious : r < 0.45f ? Personality.Stalker : Personality.Surging;
+    }
+
     private static float PaceScale(PlayerControllerB player)
     {
         return Mathf.Clamp(player.movementSpeed / 4.6f, 0.6f, 2.5f);
     }
 
-    // ---- Moments ----
-
-    private static void Speak(PlayerControllerB player, bool idle = false)
+    private static void BeginWithdraw(string why)
     {
-        MonsterSound? maskVoice = idle && idleVoice != null ? idleVoice : PresenceSymptom.maskVoice;
-        AudioClip[]? maskClips = idle && idleClips != null ? idleClips : PresenceSymptom.maskClips;
-        if (mask != null && maskVoice != null && maskClips != null && maskClips.Length > 0 && maskExample != null)
-        {
-            int clipIndex = Random.Range(0, maskClips.Length);
-            AudioClip clip = maskClips[clipIndex];
-            if (clip != null)
-            {
-                AudioSource? template = maskVoice.Source(maskExample);
-                if (template == null)
-                {
-                    template = maskExample.creatureVoice;
-                }
-                AudioSource voice = PhantomAudio.CreateSource("Sanity.PresenceVoice", template, position + Vector3.up * 0.8f, extra: VoiceLoudness);
-                int count = maskVoice.Rhythmic ? Random.Range(maskVoice.MinCount, maskVoice.MaxCount + 1) : 1;
-                if (count <= 1 || !PhantomAudio.Run(Burst(voice, maskVoice, maskClips, count)))
-                {
-                    float pitch = Random.Range(maskVoice.MinPitch, maskVoice.MaxPitch);
-                    float vol = Random.Range(maskVoice.MinVolume, maskVoice.MaxVolume);
-                    voice.pitch = pitch;
-                    voice.PlayOneShot(clip, vol);
-                    SpectatorSync.SendMonsterSound(maskVoice, clipIndex, voice.transform.position, pitch, vol, VoiceLoudness);
-                    Object.Destroy(voice.gameObject, clip.length + 0.5f);
-                }
-                Note(Invariant($"its voice: {mask.Name} {maskVoice.Name}{(count > 1 ? Invariant($" x{count}") : "")}"));
-                return;
-            }
-        }
-        // "A person": no voice. Maybe your walkie clicks.
-        if (SanityDirector.Find("PhantomWalkie") is PhantomWalkieSymptom walkie && walkie.Enabled && walkie.CantPlayReason(player).Length == 0
-            && walkie.TryPlay(player, SanityTier.Uneasy))
-        {
-            Note("your walkie clicked");
-        }
-        else
-        {
-            Note("silence");
-        }
-    }
-
-    // A rhythmic voice (chitter, breathing, a spider's scuttle) as the monster plays it.
-    private static System.Collections.IEnumerator Burst(AudioSource voice, MonsterSound sound, AudioClip[] clips, int count)
-    {
-        try
-        {
-            float tail = 0f;
-            for (int i = 0; i < count && voice != null; i++)
-            {
-                int clipIndex = Random.Range(0, clips.Length);
-                AudioClip clip = clips[clipIndex];
-                if (clip != null)
-                {
-                    float pitch = Random.Range(sound.MinPitch, sound.MaxPitch);
-                    float vol = Random.Range(sound.MinVolume, sound.MaxVolume);
-                    voice.pitch = pitch;
-                    voice.PlayOneShot(clip, vol);
-                    SpectatorSync.SendMonsterSound(sound, clipIndex, voice.transform.position, pitch, vol, VoiceLoudness);
-                    tail = clip.length / Mathf.Max(0.1f, voice.pitch);
-                }
-                float gap = Random.Range(sound.MinGap, sound.MaxGap) + (sound.GapAfterClip ? tail : 0f);
-                yield return new WaitForSeconds(gap);
-            }
-            yield return new WaitForSeconds(tail + 0.2f);
-        }
-        finally
-        {
-            if (voice != null)
-            {
-                Object.Destroy(voice.gameObject);
-            }
-        }
-    }
-
-    private static void TryFlicker(PlayerControllerB player)
-    {
-        if (!inside || flickers >= MaxFlickers || Time.time - lastFlicker < FlickerGap)
+        if (state == State.Withdraw)
         {
             return;
         }
-        RoundManager roundManager = RoundManager.Instance;
-        if (roundManager == null || roundManager.allPoweredLights == null)
-        {
-            return;
-        }
-        foreach (Light light in roundManager.allPoweredLights)
-        {
-            if (light == null || !light.gameObject.activeInHierarchy
-                || Vector3.Distance(light.transform.position, position) > FlickerRange)
-            {
-                continue;
-            }
-            if (FlickerSymptom.FlickNow(player, SanityMeter.Tier).Length == 0)
-            {
-                flickers++;
-                lastFlicker = Time.time;
-                Note("lights flickered as it passed");
-            }
-            return;
-        }
-    }
-
-    // Breaking: 2-3 things in a row, right behind you, then it's gone.
-    private static void SetPiece(PlayerControllerB player)
-    {
-        int count = Random.Range(2, 4);
-        string done = "";
-        for (int i = 0; i < 6 && count > 0; i++)
-        {
-            int pick = Random.Range(0, 5);
-            string tag = pick switch
-            {
-                0 => "lights",
-                1 => "dread",
-                2 => "hits",
-                3 => "voice",
-                _ => "last step",
-            };
-            if (done.Contains(tag))
-            {
-                continue;
-            }
-            string result = pick switch
-            {
-                0 => PlayIf(() => FlickerSymptom.FlickNow(player, SanityTier.Breaking), "lights"),
-                1 => PlayCard("PhantomDread", player) ? "dread" : "",
-                2 => HitFromBehind(player),
-                3 => SpeakNow(player),
-                _ => LastSteps(player),
-            };
-            if (result.Length > 0)
-            {
-                done += (done.Length > 0 ? "+" : "") + result;
-                count--;
-            }
-        }
-        Note("set piece: " + (done.Length > 0 ? done : "nothing could play"));
-        SanityDirector.Peak("presence");
-        End("set piece");
-    }
-
-    // A step right behind you, then its hit (as its mask: a monster's own hit, or a person's). Only if that hit can
-    // land.
-    private static string HitFromBehind(PlayerControllerB player)
-    {
-        string imitating = mask != null ? mask.Name : PhantomHitSymptom.Person;
-        if (!(SanityDirector.Find("PhantomHit") is PhantomHitSymptom hit) || !hit.CanHitAs(player, imitating)
-            || LastSteps(player).Length == 0)
-        {
-            return "";
-        }
-        return hit.Start(player, SanityTier.Breaking, withCause: false, why: "the presence, right behind you", imitating)
-            ? "hits" : "";
-    }
-
-    private static string SpeakNow(PlayerControllerB player)
-    {
-        Speak(player);
-        return "voice";
-    }
-
-    private static string LastSteps(PlayerControllerB player)
-    {
-        if (feet == null)
-        {
-            return "";
-        }
-        Vector3 behind = player.transform.position - PhantomPlacement.LookDirection(player) * 1.5f;
-        if (maskSteps != null && maskStepClips != null)
-        {
-            PhantomStepsSymptom.PlayMonsterStep(feet, behind + Vector3.up * 0.3f, maskSteps, maskStepClips);
-        }
-        else if (maskCue != null && maskCueClips != null)
-        {
-            PhantomStepsSymptom.PlayMonsterStep(feet, behind + Vector3.up * 0.8f, maskCue, maskCueClips);
-        }
-        else
-        {
-            PhantomStepsSymptom.PlayStep(feet, behind + Vector3.up * 0.3f, player.currentFootstepSurfaceIndex, sprinting: true);
-        }
-        return "last step";
-    }
-
-    private static string PlayIf(System.Func<string> play, string label)
-    {
-        return play().Length == 0 ? label : "";
-    }
-
-    private static bool PlayCard(string key, PlayerControllerB player)
-    {
-        Symptom? card = SanityDirector.Find(key);
-        return card != null && card.Enabled && card.CantPlayReason(player).Length == 0 && card.TryPlay(player, SanityTier.Breaking);
-    }
-
-    // ---- Where ----
-
-    private static float BandFor(SanityTier tier, out float max)
-    {
-        if (tier == SanityTier.Uneasy)
-        {
-            max = 12f;
-            return 8f;
-        }
-        max = 8f;
-        return 5f;
-    }
-
-    // A point at that distance behind or beside you, on floor, out of your sight.
-    private static bool TryHiddenPoint(PlayerControllerB player, float min, float max, out Vector3 point)
-    {
-        Vector3 origin = player.transform.position;
-        Vector3 look = PhantomPlacement.LookDirection(player);
-        float height = player.isInsideFactory ? 3f : 6f;
-        for (int attempt = 0; attempt < 14; attempt++)
-        {
-            Vector3 direction = PhantomPlacement.RandomBehindDirection(look);
-            if (PhantomPlacement.TrySample(origin, origin + direction * Random.Range(min, max), height, min * 0.6f, out point)
-                && !Seen(player, Vector3.Distance(origin, point), point))
-            {
-                return true;
-            }
-        }
-        point = Vector3.zero;
-        return false;
-    }
-
-    private static void Relocate(PlayerControllerB player, string why)
-    {
-        float min = phase == Phase.Stalk ? 8f : 5f;
-        float max = phase == Phase.Stalk ? 12f : 8f;
-        if (TryHiddenPoint(player, min, max, out Vector3 point))
-        {
-            position = point;
-            corners = System.Array.Empty<Vector3>();
-            nextRepath = 0f;
-            seenFor = 0f;
-            Note("relocated (" + why + ")");
-        }
-    }
-
-    // In your view (with a margin) and in clear sight within 30 m.
-    private static bool Seen(PlayerControllerB player, float distance, Vector3? at = null)
-    {
-        if (player.gameplayCamera == null || distance > SeenRange)
-        {
-            return false;
-        }
-        Vector3 spot = (at ?? position) + Vector3.up * 1.2f;
-        Vector3 view = player.gameplayCamera.WorldToViewportPoint(spot);
-        if (view.z <= 0f || view.x < -0.05f || view.x > 1.05f || view.y < -0.05f || view.y > 1.05f)
-        {
-            return false;
-        }
-        StartOfRound startOfRound = StartOfRound.Instance;
-        return startOfRound == null
-               || !Physics.Linecast(player.gameplayCamera.transform.position, spot, startOfRound.collidersAndRoomMask, QueryTriggerInteraction.Ignore);
-    }
-
-    // ---- Bookkeeping ----
-
-    private static void Begin(Phase next, string why)
-    {
-        if (phase == next)
-        {
-            return;
-        }
-        phase = next;
-        if (next == Phase.Withdraw)
-        {
-            endsAt = Time.time;   // it has 20 s to get out of earshot
-        }
-        Note(next + " (" + why + ")");
+        state = State.Withdraw;
+        endsAt = Time.time;
+        hasGoal = false;
+        Note("withdraw (" + why + ")");
     }
 
     private static void Note(string what)
     {
-        if (log.Length < 400)
-        {
-            log += (log.Length > 0 ? "; " : "") + Invariant($"{Time.time - startedAt:F0}s {what}");
-        }
         Telemetry.Event("PRESENCE_EVENT", Time.time - startedAt, what);
         LastNotes = Invariant($"{Time.time - startedAt:F0}s {what}") + (LastNotes.Length > 0 ? " | " + LastNotes : "");
         if (LastNotes.Length > 160)
@@ -985,20 +804,30 @@ internal sealed class PresenceSymptom : Symptom
             return;
         }
         active = false;
+        episodeId++;
         endedAt = Time.time;
-        inBurst = false;
         UpdateMarker();
+
         if (feet != null)
         {
-            Object.Destroy(feet.gameObject, 0.8f);
+            Object.Destroy(feet.gameObject);
             feet = null;
         }
+        for (int i = TransientAudio.Count - 1; i >= 0; i--)
+        {
+            if (TransientAudio[i] != null)
+            {
+                Object.Destroy(TransientAudio[i]);
+            }
+        }
+        TransientAudio.Clear();
+
         PhantomAudio.Release();
         if (instance != null)
         {
             instance.SecondsSincePlayed = 0f;
         }
-        Telemetry.Event("PRESENCE_END", Time.time - startedAt, Invariant($"{why} after {Time.time - startedAt:F0}s, {steps} steps since last turn"));
+        Telemetry.Event("PRESENCE_END", Time.time - startedAt, Invariant($"{why} after {Time.time - startedAt:F1}s, turns={turnRetreats}"));
     }
 
     private static float NearestTeammate(PlayerControllerB player, StartOfRound startOfRound)
@@ -1008,8 +837,9 @@ internal sealed class PresenceSymptom : Symptom
         {
             return best;
         }
-        foreach (PlayerControllerB other in startOfRound.allPlayerScripts)
+        for (int i = 0; i < startOfRound.allPlayerScripts.Length; i++)
         {
+            PlayerControllerB other = startOfRound.allPlayerScripts[i];
             if (other == null || other == player || !other.isPlayerControlled || other.isPlayerDead)
             {
                 continue;

@@ -63,60 +63,6 @@ internal sealed class PhantomSoundSymptom : Symptom
         instance = this;
     }
 
-    // The Presence's mask: a monster that fits here (same rules and weights as a phantom sound), and its sound to use
-    // as a voice (a one-shot if it has one). False if nothing fits.
-    internal static bool PickMask(PlayerControllerB player, out MonsterEntry entry, out EnemyAI example, out MonsterSound voice,
-                                  out AudioClip[] clips)
-    {
-        entry = null!;
-        example = null!;
-        voice = null!;
-        clips = null!;
-        PhantomSoundSymptom? self = instance;
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (self == null || startOfRound == null || startOfRound.currentLevel == null || RoundManager.Instance == null)
-        {
-            return false;
-        }
-        self.BuildCandidates(player, player.isInsideFactory);
-        self.candidates.RemoveAll(c => NotAMask(c.Entry.Name));
-        if (self.candidates.Count == 0)
-        {
-            return false;
-        }
-        foreach (Candidate candidate in self.candidates)
-        {
-            if (PhantomStepsSymptom.FootstepsOf(candidate.Entry) != null)
-            {
-                candidate.Weight *= 3f;   // a mask you can hear walking is a better presence than one that only calls out
-            }
-        }
-        Candidate chosen = self.PickCandidate();
-        foreach (MonsterSound option in chosen.Entry.Sounds)
-        {
-            AudioClip[]? optionClips = option.Clips(chosen.Example);
-            if (optionClips != null && optionClips.Length > 0 && (voice == null || (voice.Rhythmic && !option.Rhythmic)))
-            {
-                voice = option;
-                clips = optionClips;
-            }
-        }
-        if (voice == null)
-        {
-            return false;
-        }
-        entry = chosen.Entry;
-        example = chosen.Example;
-        return true;
-    }
-
-    // Monsters that make no sense as something following you around: the Hygrodere (not threatening), the snare flea
-    // (waits on the ceiling) and the Nutcracker (its only sound here is a torso turn).
-    private static bool NotAMask(string name)
-    {
-        return name == "Hygrodere" || name == "Snare flea" || name == "Nutcracker";
-    }
-
     // A single close sound behind you, phantom hit's "something got you": an attack sound from a monster that attacks
     // without killing outright (MonsterSoundCatalog.Attackers) and fits here (this moon's spawn lists, inside/outside,
     // weighted like a phantom sound; a monster only on the night list, not alive, passes the same time-of-day odds).
@@ -203,7 +149,7 @@ internal sealed class PhantomSoundSymptom : Symptom
 
     internal override float WeightAt(SanityTier tier) => BaseWeight * currentBelievability;
 
-    internal override float RecoverySeconds => 90f;
+    internal override float RecoverySeconds => 125f;
 
     internal override void Watch(PlayerControllerB player)
     {
@@ -446,25 +392,29 @@ internal sealed class PhantomSoundSymptom : Symptom
 
         // Also include any dynamically spawned monsters in this area and prefer a live instance for audio clips
         // (no weight boost just for being alive unseen).
-        foreach (EnemyAI enemy in RoundManager.Instance.SpawnedEnemies)
+        if (RoundManager.Instance.SpawnedEnemies != null)
         {
-            if (enemy == null || enemy.isEnemyDead || enemy.isOutside == inside)
+            foreach (EnemyAI enemy in RoundManager.Instance.SpawnedEnemies)
             {
-                continue;
-            }
+                if (enemy == null || enemy.isEnemyDead || enemy.isOutside == inside)
+                {
+                    continue;
+                }
 
-            MonsterEntry? entry = MonsterSoundCatalog.Find(list, enemy);
-            if (entry == null)
-            {
-                continue;
-            }
+                MonsterEntry? entry = MonsterSoundCatalog.Find(list, enemy);
+                if (entry == null)
+                {
+                    continue;
+                }
 
-            Candidate candidate = GetOrAdd(entry, enemy);
-            candidate.Example = enemy;
-            if (candidate.Weight < 1f)
-            {
-                candidate.Weight = 1f;
-                candidate.Origin = "could spawn here";
+                Candidate candidate = GetOrAdd(entry, enemy);
+                candidate.Example = enemy;
+                candidate.NightOnly = false;
+                if (candidate.Weight < 1f)
+                {
+                    candidate.Weight = 1f;
+                    candidate.Origin = "could spawn here";
+                }
             }
         }
 

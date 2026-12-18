@@ -225,7 +225,6 @@ internal static class Weather
         return Mathf.Min(cap, result);
     }
 
-    // Off a moon: no weather.
     internal static void Reset()
     {
         Name = "-";

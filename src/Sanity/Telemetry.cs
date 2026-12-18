@@ -22,7 +22,7 @@ namespace Sanity;
 //   S (sample) - once per second on a moon: the "heart rate monitor" trace.
 //   E (event)  - the moment something happens: a cause (entered the facility, door closed, damage,
 //                fear jump, symptom, death...), with the sanity values at that instant.
-// After the player dies, nothing more is recorded for that day except the day summary, unless they're revived (the
+// After the player dies, nothing more is recorded for that day except DAY_SUMMARY, DAY_PROFILE, and DAY_OPPORTUNITIES, unless they're revived (the
 // REVIVED row; recording carries on from there). The stats still count the time spent dead.
 // The first row after the header (SESSION) records the mod version, config and every tuning number,
 // so any CSV can be matched to the build that made it.
@@ -199,7 +199,7 @@ internal static class Telemetry
             TrackMovement(player, dt);
             DetectGrabs(player);
             Insights.Tick(player, secondsOnMoon);
-            float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
+            float yaw = PlayerUtil.YawOf(player);
             sampleTurn += hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
             lastYaw = yaw;
             hasYaw = true;
@@ -255,8 +255,9 @@ internal static class Telemetry
             return;
         }
 
-        // Dead for the rest of the day: only the day markers, revives, apparatus pull, and errors still get recorded.
-        if (dead && name != "DAY_START" && name != "DAY_END" && name != "DAY_ELIGIBILITY" && name != "REVIVED"
+        // Dead for the rest of the day: only day markers, summaries, revives, apparatus pull, and errors still get recorded.
+        if (dead && name != "DAY_START" && name != "DAY_END" && name != "DAY_ELIGIBILITY"
+            && name != "DAY_PROFILE" && name != "DAY_OPPORTUNITIES" && name != "REVIVED"
             && name != "APPARATUS_PULLED" && name != "SANITY_ERROR")
         {
             return;
@@ -264,7 +265,17 @@ internal static class Telemetry
 
         switch (name)
         {
-            case "REVIVED": revives++; break;
+            case "REVIVED":
+                revives++;
+                sampleTimer = 0f;
+                sampleFrames = 0;
+                sampleWalked = 0f;
+                sampleTurn = 0f;
+                sampleScans = 0;
+                sampleUses = 0;
+                hasYaw = false;
+                hasLastPosition = false;
+                break;
             case "DAMAGE": damageHits++; break;
             case "FEAR_JUMP": fearJumps++; break;
             case "SYMPTOM": symptoms++; break;
@@ -285,6 +296,14 @@ internal static class Telemetry
         }
 
         diedToday = true;
+        sampleTimer = 0f;
+        sampleFrames = 0;
+        sampleWalked = 0f;
+        sampleTurn = 0f;
+        sampleScans = 0;
+        sampleUses = 0;
+        hasYaw = false;
+        hasLastPosition = false;
         Reactions.Flush("died");
         Event("DIED", 0f, cause.ToString());
         Flush();
@@ -325,7 +344,9 @@ internal static class Telemetry
         day++;
         DayStats.StartDay();
         StartOfRound startOfRound = StartOfRound.Instance;
-        moon = startOfRound != null && startOfRound.currentLevel != null ? startOfRound.currentLevel.PlanetName : "?";
+        moon = startOfRound != null && startOfRound.currentLevel != null
+            ? (startOfRound.currentLevel.PlanetName ?? "?")
+            : "?";
         interior = InteriorName();
 
         Array.Clear(tierSeconds, 0, tierSeconds.Length);
@@ -349,6 +370,10 @@ internal static class Telemetry
         minFps = 9999f;
         sampleFrames = 0;
         sampleWalked = 0f;
+        sampleTurn = 0f;
+        sampleScans = 0;
+        sampleUses = 0;
+        dayLengthFactor = -1f;
         secondsOnMoon = 0f;
         hasLastPosition = false;
         heldBefore.Clear();
@@ -400,8 +425,8 @@ internal static class Telemetry
         if (FileWanted)
         {
             Insights.WriteDay(day);
+            Event("DAY_ELIGIBILITY", day, EligibilityLog.Summary());
         }
-        Event("DAY_ELIGIBILITY", day, EligibilityLog.Summary());
         Event("DAY_END", day, summary);
         Flush();
         EligibilityLog.ReportToDayStats();
@@ -580,14 +605,7 @@ internal static class Telemetry
         try
         {
             var ids = BepInEx.Bootstrap.Chainloader.PluginInfos.Keys;
-            List<string> found = new List<string>();
-            foreach (string watched in WatchedMods)
-            {
-                if (ids.Any(id => id.Contains(watched, StringComparison.OrdinalIgnoreCase)))
-                {
-                    found.Add(watched);
-                }
-            }
+            List<string> found = WatchedModsFound();
             return $"{ids.Count} plugins: {(found.Count > 0 ? string.Join(" ", found) : "none watched")}";
         }
         catch (Exception)
@@ -801,9 +819,9 @@ internal static class Telemetry
     }
 
     // Commas would break the CSV columns, so swap them out of free text.
-    private static string Clean(string text)
+    private static string Clean(string? text)
     {
-        return text.Replace(",", ";").Replace("\n", " ").Replace("\r", " ");
+        return string.IsNullOrEmpty(text) ? "" : text.Replace(",", ";").Replace("\n", " ").Replace("\r", " ");
     }
 
     private static string Bit(bool value)

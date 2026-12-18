@@ -79,6 +79,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
     // Doors reading as locked ahead of your look (not fired yet), when you last saw each door unlocked, per-door
     // attempt cooldown, and a pre-locked door you bumped into (it fires on the next frame).
     private static readonly HashSet<DoorLock> PreLocked = new HashSet<DoorLock>();
+    private static readonly HashSet<DoorLock> TempLocked = new HashSet<DoorLock>();
     private static readonly List<DoorLock> PreLockedScratch = new List<DoorLock>();
     private static readonly Dictionary<DoorLock, float> SeenNormal = new Dictionary<DoorLock, float>();
     private static readonly Dictionary<DoorLock, float> CheckedDoors = new Dictionary<DoorLock, float>();
@@ -109,7 +110,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    internal override float OpportunityChance => 0.14f;
+    internal override float OpportunityChance => 0.16f;
 
     internal override float RecoverySeconds => 420f;
 
@@ -208,6 +209,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         if (!allowed)
         {
             ReleasePreLocked();
+        TempLocked.Clear();
             return;
         }
         if (Time.time < nextPreLockRefresh)
@@ -234,6 +236,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             if (staged == null)
             {
                 ReleasePreLocked();
+        TempLocked.Clear();
                 return;
             }
             GroupOf(staged, Group);
@@ -247,6 +250,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             if (!near || !eligible)
             {
                 ReleasePreLocked();
+        TempLocked.Clear();
             }
             return;
         }
@@ -345,7 +349,17 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         else if (hovering)
         {
             cursorOffSince = -1f;
-            pickable |= Changed.Count > 0 && Changed[0].Trigger != null && Changed[0].Trigger.interactable;
+            if (!pickable)
+            {
+                foreach (SavedTrigger saved in Changed)
+                {
+                    if (saved.Trigger != null && saved.Trigger.interactable)
+                    {
+                        pickable = true;
+                        break;
+                    }
+                }
+            }
             if (InputWatch.Pressed("Interact"))
             {
                 tries++;   // pressed use on a door that won't open
@@ -373,11 +387,13 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             Restore(why);
         }
         ReleasePreLocked();
+        TempLocked.Clear();
     }
 
     protected override void ResetDayState()
     {
         ReleasePreLocked();
+        TempLocked.Clear();
         SeenNormal.Clear();
         CheckedDoors.Clear();
         touchedPreLocked = null;
@@ -429,6 +445,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             return false;
         }
         door.isLocked = true;
+        TempLocked.Add(door);
         return true;
     }
 
@@ -456,7 +473,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
 
     internal static void EndLockedLook(DoorLock door)
     {
-        if (door != null)
+        if (door != null && TempLocked.Remove(door))
         {
             door.isLocked = false;
         }
@@ -470,6 +487,10 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         if (door == null || (!IsShown(door) && !preLocked))
         {
             return false;
+        }
+        if (TempLocked.Remove(door))
+        {
+            door.isLocked = false;
         }
         if (door.doorLockSFX != null && door.unlockSFX != null)
         {
@@ -512,7 +533,8 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         }
         // The same ray the game's key uses.
         Transform eye = player.gameplayCamera.transform;
-        if (!Physics.Raycast(new Ray(eye.position, eye.forward), out RaycastHit hit, KeyReach, KeyLayers))
+        if (!Physics.Raycast(new Ray(eye.position, eye.forward), out RaycastHit hit, KeyReach, KeyLayers)
+            || hit.transform == null)
         {
             return false;
         }
@@ -551,8 +573,12 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             {
                 hud.itemOnlySlotIcon.enabled = false;
             }
-            player.DestroyItemInSlotAndSync(50);
+            DestroyNonHeldSlot(player, 50);
             return "utility slot";
+        }
+        if (player.ItemSlots == null)
+        {
+            return "not in a slot";
         }
         for (int i = 0; i < player.ItemSlots.Length; i++)
         {
@@ -565,10 +591,32 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             {
                 hud.itemSlotIcons[i].enabled = false;
             }
-            player.DestroyItemInSlotAndSync(i);
+            DestroyNonHeldSlot(player, i);
             return "slot " + i;
         }
         return "not in a slot";
+    }
+
+    // Vanilla DestroyItemInSlot indexes HUDManager.itemSlotIcons[slotIndex] without bounds checks whenever
+    // isHoldingObject is true, throwing IndexOutOfRangeException on slot 50 (utility) or ReservedItemSlot slots.
+    private static void DestroyNonHeldSlot(PlayerControllerB player, int slotIndex)
+    {
+        bool restoreHolding = player.isHoldingObject && player.currentItemSlot != slotIndex;
+        if (restoreHolding)
+        {
+            player.isHoldingObject = false;
+        }
+        try
+        {
+            player.DestroyItemInSlotAndSync(slotIndex);
+        }
+        finally
+        {
+            if (restoreHolding)
+            {
+                player.isHoldingObject = true;
+            }
+        }
     }
 
     // The key's own drop sound, loud: once in your head (the HUD's 2D source) and once at your feet.
@@ -635,7 +683,8 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             Change(half, half.doorTrigger, text);    // already changed when pre-locked: kept as is
             Change(half, half.doorTriggerB, text);
         }
-        ReleasePreLocked();                          // every other door is normal again
+        ReleasePreLocked();
+        TempLocked.Clear();                          // every other door is normal again
     }
 
     // What the game's LockDoor does to a locked door's trigger. The door's own Update then fills in the text each

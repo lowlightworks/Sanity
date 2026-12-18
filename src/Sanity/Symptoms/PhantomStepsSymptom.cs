@@ -309,7 +309,7 @@ internal sealed class PhantomStepsSymptom : Symptom
 
     // ---- Playing ----
 
-    private static IEnumerator Pass(PlayerControllerB player, AudioSource source, Vector3[] path, int surface, string mode = "pass")
+    private static IEnumerator Pass(PlayerControllerB player, AudioSource source, Vector3[] path, int surface)
     {
         bool inside = player.isInsideFactory;
         int played = 0;
@@ -342,7 +342,7 @@ internal sealed class PhantomStepsSymptom : Symptom
         }
         finally
         {
-            Finish(source, mode, played, path.Length, ended, started);
+            Finish(source, "pass", played, path.Length, ended, started);
         }
     }
 
@@ -676,17 +676,7 @@ internal sealed class PhantomStepsSymptom : Symptom
 
     private static AudioClip[]? SurfaceClips(int surface)
     {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (startOfRound == null || startOfRound.footstepSurfaces == null || startOfRound.footstepSurfaces.Length == 0)
-        {
-            return null;
-        }
-        if (surface < 0 || surface >= startOfRound.footstepSurfaces.Length)
-        {
-            surface = 0;
-        }
-        AudioClip[]? clips = startOfRound.footstepSurfaces[surface]?.clips;
-        return clips != null && clips.Length > 0 ? clips : null;
+        return PlayerUtil.FootstepClips(surface, out _);
     }
 
     private static string SurfaceName(int surface)

@@ -7,7 +7,7 @@ repository = "https://thunderstore.io"
 [package]
 namespace = "Lowlight"
 name = "Sanity"
-description = "A hidden sanity meter for each player. Stay alone in the dark too long and you start to see and hear things only you can, made from the game's own sounds and effects. No new monsters, and nothing that can really hurt you."
+description = "Your mind starts playing tricks on you when a run goes sideways. Hallucinations built to feel indistinguishable from the real thing, leaving you never quite sure what's real."
 websiteUrl = "https://github.com/lowlightworks/Sanity"
 containsNsfwContent = false
 

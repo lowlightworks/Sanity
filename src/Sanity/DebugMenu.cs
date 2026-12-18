@@ -253,7 +253,8 @@ internal sealed class DebugMenu : MonoBehaviour
             }
 
             // Lock the cursor again, unless one of the game's own menus still needs it.
-            if (!player.quickMenuManager.isMenuOpen && !player.inTerminalMenu && !player.inSpecialMenu)
+            if ((player.quickMenuManager == null || !player.quickMenuManager.isMenuOpen)
+                && !player.inTerminalMenu && !player.inSpecialMenu)
             {
                 Cursor.lockState = CursorLockMode.Locked;
                 Cursor.visible = false;
@@ -473,9 +474,5 @@ internal sealed class DebugMenu : MonoBehaviour
         return seconds > 9000f ? "-" : seconds >= 60f ? Invariant($"{seconds / 60f:F0}m") : Invariant($"{seconds:F0}s");
     }
 
-    private static PlayerControllerB? LocalPlayer()
-    {
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        return networkManager != null ? networkManager.localPlayerController : null;
-    }
+    private static PlayerControllerB? LocalPlayer() => PlayerUtil.LocalPlayer();
 }

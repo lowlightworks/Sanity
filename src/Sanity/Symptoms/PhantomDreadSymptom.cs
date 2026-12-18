@@ -29,4 +29,10 @@ internal sealed class PhantomDreadSymptom : PhantomFearSymptom
         }
         return played;
     }
+
+    // Triggered as part of The Presence's Breaking climax without firing a separate director Peak("dread").
+    internal bool TriggerFromPresence(GameNetcodeStuff.PlayerControllerB player)
+    {
+        return base.TryPlay(player, SanityTier.Breaking);
+    }
 }

@@ -3,11 +3,27 @@ using HarmonyLib;
 
 namespace Sanity.Patches;
 
-// Reads the day's scrap values when the host sends them, for loot recovery (LootRecovery).
+// Hooks RoundManager for loot recovery (scrap values) and phantom hazard interior spawner pool capture.
 [HarmonyPatch(typeof(RoundManager))]
 internal static class RoundManagerPatch
 {
     private static bool failed;
+
+    // Captures which hazard prefabs the generated interior's RandomMapObject spawners accept, right before
+    // RoundManager.SpawnMapObjects() spawns hazards and destroys every RandomMapObject on the host/solo.
+    [HarmonyPrefix]
+    [HarmonyPatch("SpawnMapObjects")]
+    private static void SpawnMapObjectsPrefix(RoundManager __instance)
+    {
+        try
+        {
+            Symptoms.PhantomHazardSymptom.OnBeforeSpawnMapObjects(__instance);
+        }
+        catch (Exception e)
+        {
+            Safety.Report("RoundManager.SpawnMapObjects", e);
+        }
+    }
 
     // Runs right after the game's SyncScrapValuesClientRpc: the host's message that gives every scrap item its value,
     // sent about 11 s after the scrap spawned. Until it arrives, scrap on everyone else's machine is worth 0.

@@ -3,6 +3,36 @@
 The technical version of [CHANGELOG.md](../CHANGELOG.md): what changed, with the numbers and where it lives in the
 code. For how everything works now, see [design.md](design.md).
 
+## 0.2.0 (2026-12-18)
+
+### New
+- **Phantom hazards** (`Symptoms/PhantomHazardSymptom.cs`, `Patches/RoundManagerPatch.cs`, `SpectatorSync.Senders.cs`, `SpectatorSync.Effects.cs`):
+  - Harmless `Disturbed+` facility landmine and turret scares (`BaseWeight = 0.9f`, `RecoverySeconds = 150f`), unlocked by a pre-spawn moon/interior hazard pool snapshot captured before `RoundManager.SpawnMapObjects` (never inspecting whether real hazards actually spawned, while keeping 8 m clear of live mines and 10-15 m clear of live turrets).
+  - **Landmine:** triggers the step-on `minePress` click under your feet on newly entered facility ground (when not looking down at the floor), followed by the `mineTrigger` windup beep when you step off; cancelled cleanly if you freeze for 1.5 s or look down at the empty floor before stepping off (never explodes or deals damage).
+  - **Turret:** plays `detectPlayerSFX` behind or beside you (4.5-8.5 m at `Disturbed`, 3.5-6.5 m at `Breaking`) only in unexplored, not-recently-seen 3 m grid cells, without a fake detector light.
+- **Fake ship warnings** (`Symptoms/FakeShipWarningSymptom.cs`, `Patches/EntrancePatch.cs`, `SpectatorSync.Senders.cs`, `SpectatorSync.Effects.cs`):
+  - Separate `Disturbed+` once-per-day symptom (`BaseWeight = 0.45f`, `RecoverySeconds = 600f`) blocked whenever a real departure warning or early-leave countdown is active or Lost Time is running.
+  - **Fake midnight warning:** fires in solo or multiplayer after 5+ continuous minutes inside while real time is still at or before roughly 8:00 PM; clears on exiting the facility or after 90 s.
+  - **Fake early vote:** fires outside the ship in multiplayer (1+ living teammate) after 60+ s with zero player contact (line of sight, proximity, voice, or powered walkie); clears on teammate contact, boarding the ship, or after 90 s without mutating real votes or the ship monitor.
+- **Head-turn reaction tracking** (`Reactions.cs`, `DayStats.cs`, `tools/analyze.py`): added `looked_around` (detecting >=90 deg total yaw change, >=120 deg jerk in 0.5 s, or >=150 deg sweep within 1.5 s) across probes and aggregate reaction summaries, bumping `DayStats.SchemaVersion` to `3` (`NoticeVersion` unchanged at `1`, no re-prompting).
+
+### Changed
+- **Presence ground-up rework** (`Symptoms/PresenceSymptom.cs`, `PresenceSymptom.Audio.cs`, `PresenceSymptom.Navigation.cs`):
+  - Reworked into a pure unseen-person stalker (`BaseWeight = 0.55f`, `CooldownSeconds = 210f`, `RecoverySeconds = 240f`, `15-28 s` duration) with personality weights by tier (`Cautious`, `Stalker`, `Surging`) and shifting wave phases (`Observe`, `Flank`, `Surge`).
+  - Added immediate opening cues (`0.1-0.3 s`), stride-driven floor-surface-accurate footsteps, "one step too late" when stopping suddenly (`0.25-0.45 s` lag), 3-5 brisk retreating steps around cover when looked toward (up to 2 retreats per episode, never freezing invisibly in open view), audio-only door/vent/steam-valve/foley cues, localized `SetTrigger("Flicker")` bulb flickers, and a 3-beat `Breaking` climax (local flicker + closing sprint -> `PhantomHitSymptom.Person` or shove whiff -> `PhantomDread` fear spike).
+- **Tighter phantom hits** (`Symptoms/PhantomHitSymptom.cs`): synced `CauseLead = 0.15f` behind `1.5-2.5 m` melee cause audio, changed recovery after the 10 s hold to FPS-independent `~40 HP/s`, scaled local fear spikes to match vanilla attack sizes (`0.5` / `0.6` / `0.75`), and fixed busy audio-slot handling (`CanLandHitReason`).
+- **Standalone vanishing scrap & pacing tuning:** `VanishingItemSymptom.cs` now targets standalone visible scrap only (`3 m` radius / `20 deg` cone clear of other ground items, skipping tools and piles); `LostTimeSymptom.cs` narrowed its fake clock range to `9:00-10:05 PM`; `FakeLockedDoorSymptom.cs` nudged `OpportunityChance` from `0.14f` to `0.16f`; `FlickerSymptom.cs` (`BaseWeight = 0.9f`, `RecoverySeconds = 100f`) and `PhantomSoundSymptom.cs` (`RecoverySeconds = 125f`) spaced slightly further apart.
+- **Vanilla-consistent dead-player spectating** (`SpectatorSync.cs`, `PhantomDreadSymptom.cs`): removed fear/dread heartbeat relays to dead spectators (`Kind.FearSpike` deleted) so dead-cam spectating never adds fear/audio effects teammates wouldn't experience in vanilla.
+
+### Fixed & Refactored
+- **Key consumption & Locksmith safety** (`Symptoms/FakeLockedDoorSymptom.cs`): fixed `TakeKey` NRE/slot mismatches with `ItemOnlySlot` / `ReservedItemSlot` (`DestroyNonHeldSlot`, null guards), tracked `TempLocked` doors explicitly so `EndLockedLook` never unlocks real doors, and fixed `pickable` trigger scanning across all `Changed` entries.
+- **Gameplay, networking & stats fixes:**
+  - Fixed `LostTime` `played_inside` -> `played_outside` attribution in `DayStats` (`OpportunitySymptom.CommitMoment` passes `SanityMeter.PlaceOf(player)`).
+  - Hardened `FakeShipWarningSymptom.RealShipLeaving` / `LostTimeSymptom` so partial non-leaving votes do not count as real departure; ensured `PhantomWalkieSymptom` stops active relays on interruption and `SpectatorSync.CleanupEffects()` clears active spectated walkies, validates incoming floats (`IsFinite`), and verifies watched client slot identity.
+  - Fixed `SanityMeter` / `SanityDirector` `ModEnabled` gating, mid-round `Revive()` resets (`SanityReliefs.ResetProgress()`), `ResetMoonState()`, `PhantomFearSymptom.ResetDay()`, `PhantomSoundSymptom` `NightOnly` clearing, `LootRecovery` zero-sync scene fallback, and `SanityNet` disconnect/main-menu (`MenuPatch`) resets.
+  - Hardened `StatsUploader` (`Sharing` and `File.Exists` checks + queue cleanup) and `Telemetry` (whitelisted `DAY_PROFILE` / `DAY_OPPORTUNITIES` while dead, reset per-day sample counters, guarded `Clean` and null menu managers).
+- **Architecture & cleanup:** added shared `PlayerUtil.cs` (`LocalPlayer`, `IsLocalPlayer`, `EyeOrigin`, `EyeForward`, `YawOf`, `CarriesWalkie`, `FootstepClips`), split `SpectatorSync*.cs` and `PresenceSymptom*.cs` into focused `partial class` files, reused static scratch lists in `VanishingItemSymptom.cs`, scrubbed stale/internal/redundant comments, synced `docs/design.md`, and verified zero warnings under strict `AnalysisLevel=latest`.
+
 ## 0.1.0 (2026-12-16)
 
 ### New

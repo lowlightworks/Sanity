@@ -169,6 +169,10 @@ internal sealed class StatsUploader : MonoBehaviour
             string[] queued = ReadQueue();
             foreach (string path in queued.Take(MaxPerRun))
             {
+                if (!Sharing)
+                {
+                    yield break;
+                }
                 string? packet = ReadPacket(path);
                 if (packet == null)
                 {
@@ -222,6 +226,10 @@ internal sealed class StatsUploader : MonoBehaviour
 
     private static string? ReadPacket(string path)
     {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
         try
         {
             string packet = File.ReadAllText(path, Encoding.UTF8);
@@ -243,6 +251,10 @@ internal sealed class StatsUploader : MonoBehaviour
     // the newest few there.
     private static void Done(string path)
     {
+        if (!File.Exists(path))
+        {
+            return;
+        }
         try
         {
             Directory.CreateDirectory(SentFolder);
@@ -261,6 +273,16 @@ internal sealed class StatsUploader : MonoBehaviour
         catch (Exception e)
         {
             Warn(e);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);   // never leave an already-delivered packet in queue/ to loop again
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
     }
 

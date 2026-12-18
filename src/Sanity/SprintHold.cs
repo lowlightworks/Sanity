@@ -27,7 +27,6 @@ internal static class SprintHold
     internal static string Status => waiting == null ? ""
         : Invariant($"{waiting.Name}: held while you sprint {waited:F0}/{HoldSeconds:F0}s (now: {holding})");
 
-    // The director drew this symptom while you sprint: hold it.
     internal static void Start(Symptom symptom)
     {
         waiting = symptom;
@@ -36,7 +35,6 @@ internal static class SprintHold
         holding = "sprinting";
     }
 
-    // Every frame on a moon.
     internal static void Tick(PlayerControllerB player)
     {
         if (waiting == null)
@@ -92,13 +90,12 @@ internal static class SprintHold
         SanityDirector.NoteFired(played, tier, heldFor, " (held while you sprinted)");
     }
 
-    // Off a moon: nothing waits.
     internal static void Reset()
     {
         waiting = null;
     }
 
-    // If it was turned down or couldn't play, drop it for today's stats; if it plays, reset dip, tension, and recency.
+    // Drops a timed-out or invalid held symptom from pending state and records it in today's stats.
     private static void Drop(string why)
     {
         if (waiting != null)

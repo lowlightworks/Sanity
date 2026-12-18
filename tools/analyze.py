@@ -206,6 +206,29 @@ def summarise(path, show_days):
         kinds = Counter(w.split(" implied sender ")[0].split(" ")[0] for w in walkie)
         ends = Counter(re.sub(r" after [\d.]+s$", "", r["detail"]) for r in events if r["event"] == "PHANTOM_WALKIE_END")
         print(f"phantom walkie: {len(walkie)} {dict(kinds)}, ended: {dict(ends)}")
+    hazards = [r["detail"] for r in events if r["event"] == "PHANTOM_HAZARD"]
+    if hazards:
+        kinds = Counter(h.split(" ")[0] for h in hazards)
+        print(f"phantom hazards: {len(hazards)} {dict(kinds)}")
+    presences = [r["detail"] for r in events if r["event"] == "PRESENCE"]
+    if presences:
+        modes = Counter(m.group(1) if (m := re.search(r"\(([^/)]+)", p)) else p.split(" ")[0] for p in presences)
+        p_events = [r["detail"] for r in events if r["event"] == "PRESENCE_EVENT"]
+        p_ends = [r for r in events if r["event"] == "PRESENCE_END"]
+        durs = sorted(float(r["value"]) for r in p_ends if r.get("value") not in (None, ""))
+        end_reasons = Counter(r["detail"].split(" after ", 1)[0] for r in p_ends)
+        cues = Counter()
+        for pe in p_events:
+            if pe.startswith("retreating on turn") or pe == "you turned toward it":
+                cues["turn_retreat"] += 1
+            elif pe == "one step too late":
+                cues["late_step"] += 1
+            elif pe in ("facility door cue", "entrance door cue", "vent crawl cue", "steam valve cue", "local light flickered", "lights flickered as it passed"):
+                cues["env"] += 1
+            elif pe.startswith("climax:") or pe.startswith("set piece:"):
+                cues["climax"] += 1
+        dur_txt = f", median {durs[len(durs) // 2]:.1f}s" if durs else ""
+        print(f"presence: {len(presences)} {dict(modes)}{dur_txt}, cues={dict(cues)}, ended: {dict(end_reasons)}")
 
     armed = [r["detail"] for r in events if r["event"] == "SYMPTOM_ARMED"]
     if armed:
@@ -216,7 +239,7 @@ def summarise(path, show_days):
               f"fired {dict(Counter(f.split(' (armed')[0] for f in fired))}, "
               f"dropped {dict(Counter(d.split(': ', 1)[1] if ': ' in d else d for d in dropped))}"
               + (f", wait median {sorted(waits)[len(waits) // 2]:.0f}s max {max(waits):.0f}s" if waits else ""))
-    for name, label in (("FAKE_DOOR", "locked door"), ("VANISH", "vanishing item"), ("LOST_TIME", "lost time")):
+    for name, label in (("FAKE_DOOR", "locked door"), ("VANISH", "vanishing item"), ("LOST_TIME", "lost time"), ("FAKE_SHIP_WARNING", "fake ship warning")):
         shown = [r["detail"] for r in events if r["event"] == name]
         if shown:
             ends = Counter(re.sub(r" after [\d.]+s$", "", r["detail"]) for r in events if r["event"] == name + "_END")
@@ -325,6 +348,7 @@ def summarise(path, show_days):
 
 FEATURES = [  # (key, label, only among probes where ...)
     ("turned", "turned toward the source", "dir"),
+    ("looked", "looked around / flinched (1.5 s)", "looked"),
     ("away", "moved away from it", "dir"),
     ("toward", "moved toward it", "dir"),
     ("stopped", "stopped (was moving 2+ m/s)", "moving"),
@@ -360,6 +384,8 @@ def newcombe(k1, n1, k2, n2):
 def applies(probe, only):
     if only == "dir":
         return probe.get("dir") == "1"
+    if only == "looked":
+        return "looked" in probe
     if only == "moving":
         return float(probe.get("v_b", 0)) >= 2.0
     if only == "walkie":
@@ -536,14 +562,19 @@ def summarise_stats(paths, per_moon):
 
     print("reactions (share of unconfounded probes; control = random quiet moments):")
     react = defaultdict(Counter)
+    looked_probes = Counter()
     for p in packets:
         for key, n in get(p, "reactions", default={}).items():
             react[key].update(n)
+            if "looked_around" in n:
+                looked_probes[key] += n.get("probes", 0)
+    has_looked = bool(looked_probes)
 
     def share(n, field, base="probes"):
         return f"{100 * n[field] / n[base]:.0f}%" if n[base] else "-"
     for key, n in sorted(react.items(), key=lambda kv: -kv[1]["probes"]):
-        print(f"  {key:15} n={n['probes']:4} turned {share(n, 'turned', 'directional'):>4} stopped {share(n, 'stopped'):>4}"
+        looked = f" looked {pct(n['looked_around'], looked_probes[key]):>4}" if has_looked else ""
+        print(f"  {key:15} n={n['probes']:4} turned {share(n, 'turned', 'directional'):>4}{looked} stopped {share(n, 'stopped'):>4}"
               f" sprinted {share(n, 'sprinted'):>4} scanned {share(n, 'scanned'):>4}")
     if any(k == "control" or k.startswith("control_") for k in react):
         print("  (compare each line with the matching control line: the difference is the symptom's effect)")

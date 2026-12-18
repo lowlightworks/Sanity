@@ -5,19 +5,13 @@ using static System.FormattableString;
 
 namespace Sanity;
 
-// Ways back up outside the ship. Without them, playtests showed sanity as a one-way slide: about one upward tier
-// change per player-day, Breaking spells of 145 s median (up to 440 s), and long days simply meant more time stuck at
-// the bottom. These reliefs make the meter swing, so a longer day means more cycles, not more time at the bottom.
-// Every number here was fitted with tools/replay.py against playtest data (target 35/28/22/15, Breaking spells
-// 60-120 s); the same numbers live in replay.py's TUNING. Reliefs are instant gains (not limited by the ship's cap).
+// Ways back up outside the ship. Reliefs make the meter swing so longer days produce recovery cycles rather than
+// staying stuck at the bottom (tuning matches tools/replay.py). Reliefs are instant gains, not limited by the ship cap.
 //   Regroup:  meeting a teammate after being alone (outside the ship) for long enough: +16, up to +32 for twice as
-//             long. "Long enough" depends on the lobby, because regrouping is easier with more players: 60 s x 2/(n-1),
-//             kept to 25..180 s (2 players 120 s, 3 players 60 s, 4 players 40 s). Playtest data: alone spells before
-//             a regroup had a 90th percentile of 74 s with 3 players and 42 s with 4 (ratio 0.57, the rule says 0.67),
-//             and the one 2-player regroup came after 140 s. Below Calm only.
+//             long. The threshold scales with lobby size: 60 s x 2/(n-1), clamped to 25..180 s (2 players 120 s,
+//             3 players 60 s, 4 players 40 s). Below Calm only.
 //   Breather: stepping out of the facility in daylight (before Sundown) after at least 120 s inside: +10.
-//   Find:     picking up new scrap (first time today, not yet collected): +2, at most once per 30 s (playtest days had
-//             up to 42 such grabs).
+//   Find:     picking up new scrap (first time today, not yet collected): +2, at most once per 30 s.
 //   Bounce:   75 s in Breaking (outside the ship) and the crisis passes: sanity jumps back to at least 58 (Uneasy), the
 //             inside/outside/night drains run at half for 45 s ("you steady yourself"), and the director holds off
 //             (a relax window). A peak symptom at Breaking (NotePeak) brings the bounce forward to 15 s after it.
@@ -30,7 +24,6 @@ internal static class SanityReliefs
     private const float RegroupAloneMax = 180f;
     private const float BreatherRelief = 10f;
     private const float BreatherInsideSeconds = 120f;
-    private const float SundownStart = 0.63f;
     private const float FindRelief = 2f;
     private const float FindGapSeconds = 30f;
     private const float BounceAfterSeconds = 75f;
@@ -71,8 +64,8 @@ internal static class SanityReliefs
     private static readonly HashSet<GrabbableObject> HeldNow = new HashSet<GrabbableObject>();
     private static bool slotsPrimed;
 
-    // Off a moon (or the mod switched off): a fresh start.
-    internal static void Reset()
+    // Dead or revived mid-round: clear in-progress relief and bounce timers while keeping daily counts.
+    internal static void ResetProgress()
     {
         aloneSeconds = 0f;
         wasCompany = false;
@@ -80,6 +73,12 @@ internal static class SanityReliefs
         wasInside = false;
         breakingSeconds = 0f;
         resilienceLeft = 0f;
+    }
+
+    // Off a moon (or the mod switched off): a fresh start.
+    internal static void Reset()
+    {
+        ResetProgress();
         lastFind = -9999f;
         FoundToday.Clear();
         HeldBefore.Clear();
@@ -87,7 +86,7 @@ internal static class SanityReliefs
         RegroupsToday = BreathersToday = FindsToday = BouncesToday = 0;
     }
 
-    // Called by the meter every frame while alive on a moon, after the value moved. Returns how much was gained.
+    // Called by the meter every frame while alive on a moon, after the value moved.
     internal static void Tick(PlayerControllerB player, float dt)
     {
         if (resilienceLeft > 0f)
@@ -114,7 +113,7 @@ internal static class SanityReliefs
 
         // Breather: out of the facility into daylight after a long trip inside.
         bool inside = SanityMeter.Inside;
-        if (wasInside && !inside && !ship && insideVisit >= BreatherInsideSeconds && SanityMeter.DayFraction < SundownStart)
+        if (wasInside && !inside && !ship && insideVisit >= BreatherInsideSeconds && SanityMeter.DayFraction < SanityMeter.SundownStart)
         {
             float got = SanityMeter.Relief(BreatherRelief);
             BreathersToday++;

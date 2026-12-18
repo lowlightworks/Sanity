@@ -95,7 +95,7 @@ internal static class DayMood
 }
 
 // Slow waves of activity: the director's chance runs at x1.6 for a while (on average 2 min), then x0.4 (on average
-// 1.5 min), switching at random. The average is about x1.09, which the director's base chance (0.044) allows for.
+// 1.5 min), switching at random. The average is about x1.09, which the director's base chance allows for.
 internal static class Waves
 {
     private const float HighMultiplier = 1.6f;

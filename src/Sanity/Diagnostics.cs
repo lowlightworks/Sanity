@@ -5,8 +5,8 @@ using static System.FormattableString;
 
 namespace Sanity;
 
-// Watches for things that look broken on screen, to find out whether Sanity is involved (seen in testing: the game's
-// grab / interact prompt stopped appearing while the actions still worked). Twice a second: if you're aiming at
+// Watches for broken UI state to check whether Sanity is involved (such as a grab/interact prompt failing to
+// appear while actions still work). Twice a second: if you're aiming at
 // something the game would label (an interactable trigger with a tip, or an item in grab reach) but the cursor tip is
 // empty or hidden, it records PROMPT_MISSING (at most once every 30 s) with what Sanity had going at the time.
 internal static class Diagnostics

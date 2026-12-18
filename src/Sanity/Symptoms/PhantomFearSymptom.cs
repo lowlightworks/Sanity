@@ -6,8 +6,7 @@ namespace Sanity.Symptoms;
 
 // A fear spike with nothing there: the game's own fear package (tension music, screen filter,
 // heartbeat) triggered by the same call real monsters use (JumpToFearLevel), with the game's
-// normal fade afterwards. The game's fear value only exists on this computer, so only this player
-// gets it. Works anywhere, ship included.
+// normal fade afterwards. Local only (never sent to living teammates or dead spectators). Works anywhere, ship included.
 // The spike is a fixed height, like the game's own events: a fixed value reads as a real event,
 // a random one doesn't. 0.6 is what the game uses when you spot a Bracken.
 // Phantom dread (PhantomDreadSymptom) is the same thing, bigger and rarer.
@@ -38,7 +37,7 @@ internal class PhantomFearSymptom : Symptom
 
     protected virtual string EventName => "PHANTOM_FEAR";
 
-    // Needs a quiet moment (fear below 0.1, no real fear rise for 150 s) and no fake spike (fear or dread) for 90 s.
+    // Needs a quiet moment (fear below 0.1, no real fear rise for 150 s) and no fake spike (fear or dread) for 150 s.
     internal override string CantPlayReason(PlayerControllerB player)
     {
         StartOfRound startOfRound = StartOfRound.Instance;
@@ -67,20 +66,15 @@ internal class PhantomFearSymptom : Symptom
     {
         float peak = Peak;
 
-        // Tag this one call as ours, so our fear hook doesn't treat it as a real scare.
-        SanityMeter.PhantomJump = true;
-        try
-        {
-            player.JumpToFearLevel(peak);
-        }
-        finally
-        {
-            SanityMeter.PhantomJump = false;
-        }
-        SanityMeter.NotePhantomJump();
+        SanityMeter.TriggerPhantomFear(player, peak);
         lastSpikeTime = Time.time;
 
         Telemetry.Event(EventName, peak, Invariant($"spike to {peak:F2} at {tier}"));
         return true;
+    }
+
+    internal override void ResetDay()
+    {
+        lastSpikeTime = -9999f;
     }
 }

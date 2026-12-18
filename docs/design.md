@@ -34,7 +34,8 @@ confirm or deny anything.
 - **Client-side compatible, with automatic multiplayer features.** Each player tracks their own meter and symptoms
   locally, and Sanity still runs standalone if the host or teammates don't have it installed. When the host and peers
   also have matching Sanity versions, networked features (`SanityNet.cs`) turn on automatically using NGO custom named
-  messages (zero extra dependencies, zero custom prefabs): currently **dead-player spectating** (`SpectatorSync.cs`),
+  messages (zero extra dependencies, zero custom prefabs): currently **dead-player spectating** (`SpectatorSync.cs`
+  and its partial files),
   sending zero spectator traffic while everyone is alive. The two vanilla-path interactions remain: a key used on the
   fake locked door is really used up, and a phantom hit holds back the game's animation updates to living teammates for
   1.2 s (while still triggering a 3rd-person flinch only on dead spectators). Anonymous stats, if enabled, POST once per
@@ -158,22 +159,24 @@ Presence's finale) the crisis passes sooner and the director rests for 50 s.
 **Detected monsters & jumpiness:** spotting a monster (within 35 m in view), hearing one nearby, or suffering a
 real fear jump raises that monster's weight (`x2.5`, fading over ~3 minutes) for phantom sounds, hits and masks.
 Real danger (detection, fear, damage, nearby teammate death) also gives phantom sounds a soft jumpiness lift for a
-couple minutes.
+couple minutes. (Detected monsters boost weights for phantom sounds and hits.)
 
 ## Symptoms (`Symptoms/`)
 
 | Symptom | From tier | Weight / chance | Recovery |
 |---|---|---|---|
-| Flicker | Uneasy | 1.35 | 60 s |
-| Phantom sound | Uneasy | 0.6 | 90 s |
+| Flicker | Uneasy | 0.9 | 100 s |
+| Phantom sound | Uneasy | 0.6 | 125 s |
 | Phantom steps | Uneasy | 0.9 | 120 s |
 | Phantom walkie | Uneasy | 0.8 | 150 s |
-| The Presence | Uneasy | 0.9 | 240 s |
+| The Presence | Uneasy | 0.55 | 240 s |
 | Lost time (opportunity) | Uneasy | 80% on exit (once/day) | 600 s |
-| Locked door (opportunity) | Uneasy | 14% per approach (paced) | 420 s |
+| Locked door (opportunity) | Uneasy | 16% per approach (paced) | 420 s |
 | Vanishing item (opportunity) | Uneasy | 5.5% per reach (paced) | 420 s |
 | Phantom fear | Disturbed | 0.35 | 240 s |
 | Phantom hit | Disturbed | 0.8 | 180 s |
+| Phantom hazard | Disturbed | 0.9 | 150 s |
+| Fake ship warning | Disturbed | 0.45 (once/day) | 600 s |
 | Phantom dread | Breaking | 0.35 | 420 s |
 
 Phantoms placed in the world (sounds, steps) come from behind or beside you, on walkable floor at about your height.
@@ -202,21 +205,34 @@ wall muffling stay true.
 - **Phantom walkie:** your walkie clicks on as if a teammate pressed theirs. Uneasy: silence. Disturbed: something
   faint (their footsteps, or a soft monster sound near them). Breaking: a monster sound up close, cut off, or now and
   then the static of a teammate dying. Needs another player with a walkie who isn't in plain view.
-- **Phantom hit:** an attack sound behind you, then that monster's own hit, with the damage it really does in the game
-  (hoarding bug 30, thumper 40, hygrodere 35, baboon hawk 20, snare flea, butler and giant sapsucker 10, puma 7; a
-  person, as the Presence's mask, 20). Never plays while inside the ship. One hit, never out of silence: on its own it
-  needs its attack sound, and the Presence's comes right after its step behind you. Monsters that only kill don't
-  fake hits.
+- **Phantom hazard:** harmless fake landmine clicks and turret lock-on alerts inside the facility (`Disturbed+`),
+  using the game's own hazard audio clips and respecting `PhantomLoudness`. Eligible whenever the current moon and
+  interior's hazard spawn pool allows landmines or turrets at all (never checking whether real instances actually
+  spawned today, so fakes cannot be used to infer real spawns), while staying clear of real active mines (8 m) and
+  turrets (15 m from you, 10 m from the placed alert).
+  - **Landmine:** the step-on click right under your feet while walking into newly explored facility ground
+    (when not looking down at the floor), followed by the angry windup beep when you step off the spot (even after
+    a brief pause). Cancelled if you freeze on the spot for 1.5 s or look down at the empty floor before stepping
+    off (never an explosion or damage).
+  - **Turret:** the lock-on alert chime placed out of line of sight behind or beside you (4.5-8.5 m at Disturbed,
+    3.5-6.5 m at Breaking) only in unexplored, not-recently-seen spots, audio-only with no fake detector light.
+- **Phantom hit:** an attack sound behind you (1.5-2.5 m), then 0.15 s later that monster's own hit, with the damage it
+  really does in the game (hoarding bug 30, thumper 40, hygrodere 35, baboon hawk 20, snare flea, butler and giant
+  sapsucker 10, puma 7; a person, from the Presence, 20). Never plays while inside the ship or while another phantom
+  sound is playing. One hit, never out of silence: on its own it needs its attack sound, and the Presence's comes right
+  after its closing sprint behind you. Monsters that only kill don't fake hits.
   The game's own hit effects: HUD, damage sound, visor cracks, camera shake (big from 20 up), flinch, and a fear spike
-  sized to the hit (0.6 from 30 damage, 0.45 around 20, 0.3 for 10 or less). The lost health shows on your HUD (and
-  HUD mods), holds for 10 s, then creeps back. Real health is never touched, and it never shows below 26.
+  sized to the hit (0.75 from 30+ damage, 0.6 around 20, 0.5 for 10 or less). The lost health shows on your HUD (and
+  HUD mods), holds for 10 s, then creeps back at about 40 HP a second. Real health is never touched, and it never shows
+  below 26.
 - **Locked door:** the door you reach is locked, though it isn't really. The game and mods treat it exactly like a
   locked door (text, icon, Locksmith's lockpicking). Use a key on it and the key is gone. Look away and it's an
   ordinary door again. Never when a monster is near or fear is high.
-- **Vanishing item:** the item you're walking up to isn't there when you reach it: not drawn, no sound, nothing to grab
-  or scan. Step back or look away and it's back.
-- **Lost time:** you step out of the facility after a long trip inside and it's night: the clock says between 8 and
-  10 PM, the sky and light match, and the game's own music cue for a new part of the day plays. The fake clock keeps
+- **Vanishing item:** standalone scrap you're reaching for isn't there when you reach it: not drawn, no sound, nothing
+  to grab or scan. Only triggers on visible scrap in the same area with no other ground items nearby (3 m) or in your
+  view cone (20 degrees), never on tools or piles. Step back or look away and it's back.
+- **Lost time:** you step out of the facility after a long trip inside and it's night: the clock says between 9 and
+  10:05 PM, the sky and light match, and the game's own music cue for a new part of the day plays. The fake clock keeps
   running at the game's own pace (it's always the real time plus a fixed jump). After 12 s the clock and sky slide
   back to the real time.
   - When: at least 6 real minutes after landing on a normal-length day (scaling with day length up to a 10-minute
@@ -227,11 +243,25 @@ wall muffling stay true.
     front of you.
   - Never once the ship is leaving (an early-leave vote or the game's midnight warning): it won't trigger, and one
     that's showing ends at once, so the clock never contradicts the game's "return by" message.
-  - The latest fake time is 10 PM, before the game's own "ship leaving soon" warning would appear.
-- **The Presence:** something unseen that stays around for 30-70 s and moves like a creature, along real paths at your
-  pace: its footsteps, its voice (a monster that fits the moon, or "a person"), the lights flickering as it passes.
-  Uneasy: it circles 8-12 m away. Disturbed: it follows 5-8 m behind. Breaking: it closes in and ends with a few things
-  in a row. Turn toward it and it goes quiet, then speaks. It's never seen, and a teammate coming close scares it off.
+  - The latest fake time is 10:05 PM, before the game's own "ship leaving soon" warning would appear.
+- **Fake ship warning:** a separate `Disturbed+` symptom (max once per day, never if a real ship warning or early vote
+  has already happened, and never overlapping Lost time) with two harmless variants using the game's own warning
+  dialogue and HUD warning icon:
+  - **Fake midnight warning** (solo or multiplayer): after 5+ continuous minutes inside while real time is still early
+    enough for a clear fakeout (at or before roughly 8:00 PM), shows the vanilla midnight ship-leaving warning while
+    inside; clears cleanly when you step outside (where real time is normal) or after 90 s.
+  - **Fake early vote** (multiplayer with at least 1 living teammate, outside the ship): after 60+ seconds with zero
+    contact with other players (no sight, proximity, walkie, or voice), shows the vanilla "vote cast for ship to leave
+    early" warning; clears cleanly on teammate contact, stepping onto the ship, or after 90 s. Does not fake the
+    terminal or ship monitor and never mutates real voting or departure state.
+- **The Presence:** an unseen person shadowing you for 15-28 s (210 s cooldown) with shifting personality waves
+  (Cautious, Stalker, Surging at Disturbed+): floor-accurate footsteps, dragging steps, gear/jump/flashlight foley,
+  3D walkie clicks (when a walkie is carried in multiplayer), and audio at nearby unseen doors, entrances, unoccupied
+  vents, steam valves, and localized powered-bulb flickers. Opens immediately (0.1-0.3 s), flanks around intersections,
+  takes one step too late when you stop suddenly, and retreats 3-5 brisk steps around cover when you turn toward it
+  (up to twice per episode, never freezing invisibly in open view). At Breaking, finishes in a 3-beat climax (local
+  flicker + closing sprint, then phantom hit or shove whiff, then phantom dread). Ends early if a teammate comes
+  within 8 m, you die, enter the ship, or change area.
 
 ## Settings
 
@@ -262,19 +292,23 @@ In `BepInEx/config/Lowlight.Sanity.cfg`, or in game with LethalConfig.
   and combined `+` weathers (such as `Stormy + Flooded`) stack with diminishing returns (strongest weather plus half of
   each extra weather's drain, capped at 1.6x outside and 1.4x inside, using the highest night head start); other
   unrecognized modded weathers count as clear unless set in `Weather/Overrides`.
-- Modded moons and interiors work. Phantom sounds, the hit's attack sound and the Presence's masks only imitate vanilla
-  monsters for now (see the known issues).
+- Modded moons and interiors work. Phantom sounds and the hit's attack sound only imitate vanilla monsters for now
+  (see the known issues).
 
-## Dead-player spectating & networking (`SanityNet.cs`, `SpectatorSync.cs`)
+## Dead-player spectating & networking (`SanityNet.cs`, `SpectatorSync.cs`, `.Senders.cs`, `.Effects.cs`, `.Items.cs`)
 
 On lobby join, clients send a tiny version handshake over NGO's `CustomMessagingManager`; if the host lacks Sanity or
 differs in protocol version, Sanity silently stays standalone. When the host and peers match and at least one teammate
 is dead, a living player's hallucinations are relayed via the host strictly to dead spectators watching that player:
-- **World audio:** monster sounds, footsteps, and the Presence in 3D from the spectator's camera.
-- **Lights & items:** synchronized light flickers, and vanishing items hidden visually, audibly, and from scans without
-  touching colliders.
+- **World audio:** monster sounds, footsteps, phantom hazard alerts/clicks, and the Presence (steps, foley, door/vent/valve
+  audio) in 3D from the spectator's camera.
+- **Lights & items:** synchronized light flickers (global and localized) and vanishing items hidden visually, audibly,
+  and from scans without touching colliders. Fear and dread spikes stay strictly local and are never relayed to
+  spectators, keeping dead-cam spectating seamless with vanilla.
 - **Fake hit:** the damage sound effect and a 3rd-person body flinch visible to spectators (never sent to living teammates).
-- **Lost time:** the evening sky/ambient lighting and time-of-day music cue when the watched teammate steps outside.
+- **Lost time & fake ship warnings:** the evening sky/ambient lighting and time-of-day music cue when the watched teammate
+  steps outside, plus synchronized fake midnight / fake early vote warning dialogues and icons (yielding immediately to any
+  real warning).
 - **Phantom walkie:** clicks, relayed footsteps/monster sounds, and death static keyed by walkie `NetworkObjectId`,
   working regardless of whether the walkie is held or pocketed via inventory mods.
 
@@ -310,12 +344,12 @@ as a row of a spreadsheet tab named after the mod version (`tools/stats-endpoint
   weather with their source mod if modded, players, host or not, day length, how it ended), read once a second on
   the moon; time per tier and per place; trips inside (shared from `SanityMeter`); per-symptom counts (including
   inside/outside/ship counts); reactions against control moments (controls split into inside/outside/ship/calm, plus
-  per-symptom places); each phantom sound's monster, selection origin (`detected` vs `pool`), pool size, recent-danger
+  per-symptom places, including looking around or flinching within 1.5 s); each phantom sound's monster, selection origin (`detected` vs `pool`), pool size, recent-danger
   jumpiness, place and ground (the floor under you, read when it plays) and each phantom hit's imitated monster and
   damage; monsters on the moon; real scares, damage, death and revives; when the apparatus was pulled; loot; settings;
   debug use; frame rate; a few watched mods, including the test tools Imperium and UnityExplorer (the day is still used,
   but they can stop the clock or the spawns, which explains odd values). Structured numbers flow directly from
-  gameplay systems into `DayStats` (no log-sentence parsing). Never names, IDs, positions or times. The README lists
+  gameplay systems into `DayStats`. Never names, IDs, positions or times. The README lists
   every field. `schema` changes whenever a field changes meaning; unknown values are "unknown" or -1, and a failure
   in one part never stops the rest.
 
@@ -328,7 +362,7 @@ Nothing in it is sent. Its rows:
   view, and more.
 - E rows, the moment something happens: entering and leaving places, damage, deaths, tier changes, every symptom and
   how it ended, every roll of the director, loot, reliefs, and a summary at the end of each day.
-- REACTION rows measure whether a symptom changed what you did (turning, stopping, sprinting, scanning, answering the
+- REACTION rows measure whether a symptom changed what you did (turning, looking around, stopping, sprinting, scanning, answering the
   walkie), compared with random moments without a symptom.
 
 `tools/analyze.py` summarises the logs or the stats spreadsheet; `tools/replay.py` re-runs the logs through the sanity
@@ -344,18 +378,19 @@ Needs the .NET 10 SDK.
 2. `dotnet build -c Release`. The DLL is copied into that BepInEx `plugins` folder automatically, and a Thunderstore
    zip is made in `artifacts/thunderstore/`.
 
-Where to start reading the code: the comment at the top of `src/Sanity/Plugin.cs`.
+Where to start reading the code: the comment at the top of `src/Sanity/Plugin.cs` (shared player, camera, walkie, and
+footstep helpers live in `src/Sanity/PlayerUtil.cs`; larger systems split cleanly across `SpectatorSync*.cs` and
+`Symptoms/PresenceSymptom*.cs`).
 
 ## Known issues and limitations
 
 | Issue | Status |
 |---|---|
 | Phantom sounds and steps can't play while you sprint (your own steps would drown them out). | Now held for up to 10 s until you slow down; if you keep sprinting, that one is lost. |
-| Lost time can still be missed if you don't look at the clock or the sky. | Now always night (8-10 PM) with the game's own time-of-day music cue; needs playtesting. |
-| Phantom sounds, the phantom hit's attack sound and the Presence's masks only imitate vanilla monsters. On moons with mostly modded monsters there are fewer sounds, fewer hits and more "a person" Presences. | Planned: modded monster support (reading any monster's own sounds). |
-| Vanishing item with several items in view: only one goes, which can read as a glitch, and in a cluster it can be the item next to the one you meant. | Open. Options: only lone items; the whole pile goes at Breaking; always the item your grab would pick. |
+| Lost time can still be missed if you don't look at the clock or the sky. | Now always deep dusk/night (9-10:05 PM) with the game's own time-of-day music cue. |
+| Phantom sounds and the phantom hit's attack sound only imitate vanilla monsters. On moons with mostly modded monsters there are fewer sounds and fewer hits. | Planned: modded monster support (reading any monster's own sounds). |
 | Some items (seen with flasks) act oddly when they vanish. | Being investigated (the development log records which parts were hidden). |
-| The Presence may come too often for how little it does, and "a person" says nothing when you turn to it. | Open. Ideas: lower its weight; a few quick steps moving off when looked at. |
+| The Presence previously came too often and stayed silent on turn. | Reworked: lower weight (0.55), 210 s cooldown, 15-28 s pure unseen-person stalker with retreating steps, flanking, waves, environmental cues, and a 3-beat Breaking climax. |
 | A lockpicker item does nothing on the fake locked door. | Known gap. |
 | Interiors that don't tag their lights the way the game expects can't flicker. | Limitation (the flicker is the game's own). |
 | The game's interact prompt was seen disappearing once during testing. | Not caused by Sanity as far as known; the mod records it when it happens. |
@@ -370,12 +405,10 @@ Spitballed during development. Not built and not promised; some may never happen
 |---|---|---|
 | Modded monster support | Symptoms | Read any monster's sounds by name (footsteps, idle, attack); a config list to exclude some. |
 | Lying clock variants | Symptoms | Uneasy: the clock skips ahead for a moment. Disturbed: it slips or freezes for a while. Breaking: it says it's far too late, or runs backwards. |
-| Vanishing item options for piles | Symptoms | See known issues. |
 | Rare loud scare | Symptoms | A big, rare one, for example the Jester (kept out of phantom sounds for now). |
 | Aggressive monster sounds at low sanity | Symptoms | For example an angry Thumper in the distance, maybe coming closer. |
 | A single near-lethal hit with dread | Symptoms | |
 | A real jumpscare when the fake door takes your key | Symptoms | |
-| Fake ship warning text | Symptoms | Breaking. |
 | Ghost blips on the ship's radar | Symptoms | |
 | Held items acting up | Symptoms | |
 | A lying scanner or a haunted terminal | Symptoms | Scanner mods replace scanning, so careful. |

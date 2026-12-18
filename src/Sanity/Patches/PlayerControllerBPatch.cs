@@ -15,9 +15,7 @@ internal static class PlayerControllerBPatch
     {
         try
         {
-            GameNetworkManager networkManager = GameNetworkManager.Instance;
-            return !(Symptoms.PhantomHitSymptom.HoldAnimationSync && networkManager != null
-                     && __instance == networkManager.localPlayerController);
+            return !(Symptoms.PhantomHitSymptom.HoldAnimationSync && PlayerUtil.IsLocalPlayer(__instance));
         }
         catch (Exception e)
         {
@@ -26,19 +24,15 @@ internal static class PlayerControllerBPatch
         }
     }
 
-    // Runs right after the game's own PlayerControllerB.Update(), every frame.
     [HarmonyPostfix]
     [HarmonyPatch("Update")]
     private static void UpdatePostfix(PlayerControllerB __instance)
     {
-        // Every player in the lobby has an Update. Only act for our own.
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        if (networkManager == null || __instance != networkManager.localPlayerController)
+        if (!PlayerUtil.IsLocalPlayer(__instance))
         {
             return;
         }
 
-        // Each part on its own, so one part failing doesn't stop the others.
         try
         {
             SanityMeter.Tick(__instance);
@@ -86,7 +80,7 @@ internal static class PlayerControllerBPatch
 
         try
         {
-            SanityNet.Tick(__instance);
+            SanityNet.Tick();
         }
         catch (Exception e)
         {
@@ -103,7 +97,6 @@ internal static class PlayerControllerBPatch
         }
     }
 
-    // Runs just BEFORE the game's JumpToFearLevel: note the fear level beforehand.
     [HarmonyPrefix]
     [HarmonyPatch("JumpToFearLevel")]
     private static void JumpToFearLevelPrefix(out float __state)
@@ -120,7 +113,7 @@ internal static class PlayerControllerBPatch
         }
     }
 
-    // Runs just AFTER it: if fear actually went up, tell the sanity meter.
+    // Detects vanilla fear jumps so SanityMeter can respond (skipping spikes triggered by Sanity itself).
     [HarmonyPostfix]
     [HarmonyPatch("JumpToFearLevel")]
     private static void JumpToFearLevelPostfix(PlayerControllerB __instance, float __state)
@@ -128,8 +121,7 @@ internal static class PlayerControllerBPatch
         try
         {
             StartOfRound startOfRound = StartOfRound.Instance;
-            GameNetworkManager networkManager = GameNetworkManager.Instance;
-            if (startOfRound == null || networkManager == null || __instance != networkManager.localPlayerController)
+            if (startOfRound == null || !PlayerUtil.IsLocalPlayer(__instance))
             {
                 return;
             }

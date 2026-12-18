@@ -58,7 +58,10 @@ internal static class Insights
         System.Array.Clear(DoorByTier, 0, 4);
         System.Array.Clear(ExitByTier, 0, 4);
         lastLooked = null;
+        lastInReach = false;
         lookingAtLight = false;
+        nextItemScan = 0f;
+        nextLightScan = 0f;
     }
 
     // Every frame while alive on a moon (telemetry on).
@@ -71,7 +74,7 @@ internal static class Insights
         alive += dt;
         lastFraction = SanityMeter.DayFraction;
 
-        float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
+        float yaw = PlayerUtil.YawOf(player);
         float turn = hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
         lastYaw = yaw;
         hasYaw = true;
@@ -258,19 +261,5 @@ internal static class Insights
         return string.Join("/", values);
     }
 
-    private static bool CarriesWalkie(PlayerControllerB player)
-    {
-        if (player.ItemSlots == null)
-        {
-            return false;
-        }
-        foreach (GrabbableObject item in player.ItemSlots)
-        {
-            if (item is WalkieTalkie)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    private static bool CarriesWalkie(PlayerControllerB player) => PlayerUtil.CarriesWalkie(player, poweredOnly: false);
 }

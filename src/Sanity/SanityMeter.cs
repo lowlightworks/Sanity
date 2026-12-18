@@ -32,13 +32,12 @@ internal static class SanityMeter
     // Lobby size: with fewer players you're alone more of the time, so the drains that company softens (inside,
     // outside, night) are scaled by how many players were in the game when the day started, fixed for that day.
     // One rule for any lobby size, built so every size drains about the same ON AVERAGE as the anchor lobby:
-    //   chance that a given teammate is near you      p = TeammateNearChance (0.2: fits the playtest data)
+    //   chance that a given teammate is near you      p = TeammateNearChance (0.2)
     //   share of time with company, n players         f(n) = 1 - (1 - p)^(n - 1)        (solo 0, 3 players 0.36)
     //   drain left after company softens it           D(n) = 1 - (1 - CompanyDrainMultiplier) x f(n)
     //   lobby multiplier                               LobbyAnchorMultiplier x D(anchor) / D(n), kept to 0.6..1.2
-    // Gives 1: 0.90, 2: 1.00, 3: 1.10, 4: 1.19, 5: 1.20 (cap) ... Only the anchor is tuned to data: with the reliefs
-    // (SanityReliefs) and the lines at 75/52/25, two playtest sessions replay at 35/31/22/11 and 34/29/25/12 with 1.1,
-    // against the target 35/28/22/15 (the reliefs lift you back up, so the drains can be stronger). Fear is not scaled.
+    // Gives 1: 0.90, 2: 1.00, 3: 1.10, 4: 1.19, 5: 1.20 (cap). Reliefs (SanityReliefs) lift sanity back up so base
+    // drains remain meaningful across longer days. Fear is not scaled.
     private const float TeammateNearChance = 0.2f;
     private const int LobbyAnchorPlayers = 3;
     private const float LobbyAnchorMultiplier = 1.1f;
@@ -56,7 +55,7 @@ internal static class SanityMeter
     private const float ShipBreakingBoost = 2.0f;      // gain multiplier at 0 sanity, easing to 1 at the Breaking line
 
     private const float NightDrainMax = 0.4f;
-    private const float SundownStart = 0.63f;          // the game's own day stages
+    internal const float SundownStart = 0.63f;         // the game's own day stages
     private const float MidnightStart = 0.9f;          // (TimeOfDay.GetDayPhase)
 
     private const float FearDrainMax = 0.5f;           // extra drain at full fear
@@ -82,7 +81,7 @@ internal static class SanityMeter
     // ---- Tuning: tiers ----
     // Boundaries below Calm, Uneasy and Disturbed. Dropping below one moves you down a tier.
     // The ONLY place the tier lines are set: the director and debug tools read them from here.
-    // The Uneasy/Disturbed line is 52 (replay-fitted): bounces and regroups land in the upper tiers, which would
+    // The Uneasy/Disturbed line is 52: bounces and regroups land in the upper tiers, which would
     // otherwise grow Disturbed at Uneasy's expense.
     private static readonly float[] TierBoundaries = { 75f, 52f, 25f };
     // To move back up, you must climb this far above the boundary (stops flickering at the edge).
@@ -126,6 +125,7 @@ internal static class SanityMeter
     internal static float DayFraction;
     internal static float Fear;
     internal static string Place => Inside ? "inside" : InShip ? "ship" : "outside";
+    internal static string PlaceOf(PlayerControllerB? player) => player == null ? Place : player.isInsideFactory ? "inside" : player.isInHangarShipRoom ? "ship" : "outside";
     internal static float CurrentInsideTripSeconds { get; private set; }
     internal static float LastCompletedInsideTripSeconds { get; private set; }
     internal static float NearestTeammateDistance = -1f;   // flat distance to the nearest living teammate, -1 = none
@@ -158,36 +158,14 @@ internal static class SanityMeter
         TimeOfDay timeOfDay = TimeOfDay.Instance;
         if (startOfRound == null || timeOfDay == null)
         {
-            OnMoon = false;
+            ResetMoonState(player, null);
             return;
         }
 
         // Not on a moon (in orbit, or the day hasn't started): sit at full, calculate nothing.
         if (startOfRound.inShipPhase || !timeOfDay.currentDayTimeStarted)
         {
-            if (trackingInsideTrip && CurrentInsideTripSeconds > 0f)
-            {
-                LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
-                DayStats.NoteInsideTrip(CurrentInsideTripSeconds);
-            }
-            OnMoon = false;
-            PowerOff = false;
-            powerCutSeenAt = -1f;
-            Weather.Reset();
-            DayLength.Reset();
-            SanityReliefs.Reset();
-            Value = 100f;
-            Rate = 0f;
-            Tier = SanityTier.Calm;
-            ResetLocationTrackers();
-            fearCooldown = 0f;
-            lastHealth = player.health;
-            SecondsSinceRealFear = 9999f;   // each day starts with no recent real fear
-            SecondsSinceDamage = 9999f;
-            lastFear = startOfRound.fearLevel;
-            RecordDeadStates(startOfRound.allPlayerScripts);
-            dayStarted = false;
-            wasDeadMyself = player.isPlayerDead;
+            ResetMoonState(player, startOfRound);
             return;
         }
 
@@ -198,7 +176,7 @@ internal static class SanityMeter
         // The apparatus: normally the radiation warning starts it (ApparatusPatch, OnPowerOff). If something stops
         // that warning, the power being off for good starts it a few seconds later instead.
         RoundManager roundManager = RoundManager.Instance;
-        if (!PowerOff && roundManager != null && roundManager.powerOffPermanently)
+        if (Plugin.ModEnabled.Value && !PowerOff && roundManager != null && roundManager.powerOffPermanently)
         {
             if (powerCutSeenAt < 0f)
             {
@@ -278,6 +256,7 @@ internal static class SanityMeter
                 CurrentInsideTripSeconds = 0f;
                 trackingInsideTrip = false;
             }
+            SanityReliefs.ResetProgress();
             Rate = 0f;
             return;
         }
@@ -377,6 +356,7 @@ internal static class SanityMeter
     private static void Revive()
     {
         Symptoms.PhantomHitSymptom.ClearLost();
+        SanityReliefs.ResetProgress();
         if (!Frozen)
         {
             Value = RevivedSanity;
@@ -384,6 +364,20 @@ internal static class SanityMeter
         Tier = UpdateTier(SanityTier.Calm, Value);
         ResetLocationTrackers();
         Telemetry.Event("REVIVED", Value, Invariant($"brought back mid-round; sanity {Value:F0}"));
+    }
+
+    internal static void TriggerPhantomFear(PlayerControllerB player, float level)
+    {
+        PhantomJump = true;
+        try
+        {
+            player.JumpToFearLevel(level);
+        }
+        finally
+        {
+            PhantomJump = false;
+        }
+        NotePhantomJump();
     }
 
     // Called right after our phantom spike, so the rise isn't mistaken for real fear next frame.
@@ -611,6 +605,51 @@ internal static class SanityMeter
         return company;
     }
 
+    // Off a moon (orbit or disconnect): clear all active day state and record any open inside trip.
+    private static void ResetMoonState(PlayerControllerB player, StartOfRound? startOfRound)
+    {
+        if (trackingInsideTrip && CurrentInsideTripSeconds > 0f)
+        {
+            LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
+            DayStats.NoteInsideTrip(CurrentInsideTripSeconds);
+        }
+        OnMoon = false;
+        PowerOff = false;
+        powerCutSeenAt = -1f;
+        Weather.Reset();
+        DayLength.Reset();
+        SanityReliefs.Reset();
+        Value = 100f;
+        Rate = 0f;
+        Tier = SanityTier.Calm;
+        Inside = false;
+        InShip = false;
+        DoorsClosed = false;
+        DayFraction = 0f;
+        Fear = 0f;
+        PartInside = 0f;
+        PartNight = 0f;
+        PartFear = 0f;
+        PartShip = 0f;
+        PartOutside = 0f;
+        ResetLocationTrackers();
+        fearCooldown = 0f;
+        lastHealth = player.health;
+        SecondsSinceRealFear = 9999f;
+        SecondsSinceDamage = 9999f;
+        if (startOfRound != null)
+        {
+            lastFear = startOfRound.fearLevel;
+            RecordDeadStates(startOfRound.allPlayerScripts);
+        }
+        else
+        {
+            lastFear = 0f;
+        }
+        dayStarted = false;
+        wasDeadMyself = player.isPlayerDead;
+    }
+
     // Off a moon or with the mod off: forget everything about where you've been.
     private static void ResetLocationTrackers()
     {
@@ -627,17 +666,10 @@ internal static class SanityMeter
         pendingDamageCause = CauseOfDeath.Unknown;
     }
 
-    // Loot recovery: an instant gain, not limited by the ship's cap. Returns how much was actually gained.
+    // Loot recovery: uses the same instant relief path (not limited by the ship's cap).
     internal static float LootGain(float amount)
     {
-        if (Frozen || !OnMoon || amount <= 0f)
-        {
-            return 0f;
-        }
-
-        float before = Value;
-        Value = Mathf.Min(100f, Value + amount);
-        return Value - before;
+        return Relief(amount);
     }
 
     // Called by the DamagePlayer patch just before the game damages us, so CheckDamage knows why.
@@ -755,13 +787,12 @@ internal static class SanityMeter
     // just died), then the inside drain and its cap are PowerOffInsideMultiplier for the rest of the day.
     internal static void OnPowerOff(string why)
     {
-        if (PowerOff || !OnMoon)
+        if (!Plugin.ModEnabled.Value || PowerOff || !OnMoon)
         {
             return;
         }
         PowerOff = true;
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        PlayerControllerB? player = networkManager != null ? networkManager.localPlayerController : null;
+        PlayerControllerB? player = PlayerUtil.LocalPlayer();
         bool alive = player != null && !player.isPlayerDead;
         float lost = alive ? Drop(Inside ? PowerOffDropInside : PowerOffDropElsewhere) : 0f;
         Telemetry.Event("APPARATUS_PULLED", lost, Invariant(

@@ -18,17 +18,17 @@ namespace Sanity.Symptoms;
 // the game's own time-of-day music cue plays, as it does when you step out into a new part of the day. After
 // FakeSeconds, the clock and sky slide back to the real time over SlideSeconds. The shown time runs on at the game's
 // own pace, so mods that change the day's speed still work.
-// The ship leaving early (a vote) or the midnight warning: it can't fire, and one that's showing ends at once, so the
-// clock never contradicts the game's "return by" message.
-// Going back inside, dying or leaving also end it at once. Nothing is sent: only your clock, sky and music lie.
+// The ship leaving early (an early-leave countdown or midnight warning): it can't fire, and one that's showing ends
+// at once, so the clock never contradicts the game's "return by" message.
+// Going back inside, dying or leaving also end it at once. Living teammates see nothing; dead spectators see the synced clock and sky.
 internal sealed class LostTimeSymptom : OpportunitySymptom
 {
     private const float MinMinutesAfterLanding = 6f;     // real minutes on a normal-length day; scaled by day length
     private const float MaxMinutesAfterLanding = 10f;    // real-time ceiling so long/slow-clock days can still trigger it
     private const float BaseInsideSeconds = 180f;        // 3 real minutes on normal and long days
     private const float MinShortDayInsideSeconds = 120f; // 2-minute floor on shorter modded days
-    private const float EarliestShownHour = 20f;         // 8 PM: clearly evening
-    private const float LatestShownHour = 22f;           // 10 PM: before the game's own warning at about 10:12 PM
+    private const float EarliestShownHour = 21f;               // 9 PM: deep dusk
+    private const float LatestShownHour = 22f + 5f / 60f;    // 10:05 PM: right before the game's own warning at about 10:12 PM
     private const float LeastLieHours = 1f;
     private const float FakeSeconds = 12f;
     private const float SlideSeconds = 1.5f;
@@ -117,6 +117,10 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         if (ShipLeaving(timeOfDay))
         {
             return "the ship is leaving (early vote or the midnight warning)";
+        }
+        if (FakeShipWarningSymptom.IsActive)
+        {
+            return "fake ship warning active";
         }
         if (SinceLanding < EarliestSeconds)
         {
@@ -218,7 +222,8 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         }
         if (!DebugIgnoreConditions)
         {
-            if (exitVisitSeconds < MinInsideSeconds || SinceLanding < EarliestSeconds || ShipLeaving(timeOfDay))
+            if (exitVisitSeconds < MinInsideSeconds || SinceLanding < EarliestSeconds || ShipLeaving(timeOfDay)
+                || FakeShipWarningSymptom.IsActive)
             {
                 return;
             }
@@ -282,12 +287,13 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         timeOfDay.PlayTimeMusicDelayed(cues[phase], CueDelay);
     }
 
-    // The ship is about to leave: dead players voted to leave early (the game's "return by" message), or the game's
-    // own midnight warning came.
+    // The ship is about to leave: the early-leave countdown started or the game's midnight warning came.
     private static bool ShipLeaving(TimeOfDay timeOfDay)
     {
         StartOfRound startOfRound = StartOfRound.Instance;
-        return timeOfDay.shipLeavingAlertCalled || (startOfRound != null && startOfRound.shipIsLeaving);
+        return startOfRound != null
+            ? FakeShipWarningSymptom.RealShipLeaving(timeOfDay, startOfRound)
+            : timeOfDay.shipLeavingAlertCalled || timeOfDay.votesForShipToLeaveEarly > 0 || timeOfDay.shipLeaveAutomaticallyTime < 0.99f;
     }
 
     // The game's clock: 6 AM plus the day fraction times the hours in a day (HUDManager.SetClock).

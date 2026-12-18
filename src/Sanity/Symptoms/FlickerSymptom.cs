@@ -6,8 +6,8 @@ namespace Sanity.Symptoms;
 
 // Facility lights flicker, and at lower tiers flashlights too.
 // This calls the same game function the Ghost Girl uses (RoundManager.FlickerLights).
-// The function only affects the computer that runs it, and we don't tell anyone else's game,
-// so only this player sees it. It covers every facility light and every flashlight on this screen.
+// Living teammates see nothing; dead spectators receive the flicker via SpectatorSync. It covers every facility light
+// and every flashlight on this screen.
 // Direct ambient symptom: picked by the director only when inside a powered facility AND an unmissable powered
 // light is currently visible (within 12 m in a 30-degree cone, or standing within 6 m and 70% of its range).
 internal sealed class FlickerSymptom : Symptom
@@ -37,9 +37,9 @@ internal sealed class FlickerSymptom : Symptom
 
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
-    internal override float BaseWeight => 1.35f;
+    internal override float BaseWeight => 0.9f;
 
-    internal override float RecoverySeconds => 60f;
+    internal override float RecoverySeconds => 100f;
 
     // Needs: inside the facility, power on, and a powered light visible or right overhead right now.
     internal override string CantPlayReason(PlayerControllerB player)

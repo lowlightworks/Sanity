@@ -105,7 +105,7 @@ internal abstract class OpportunitySymptom : Symptom
         DebugPending = false;
         DebugIgnoreConditions = false;
         SanityTier tier = SanityMeter.Tier < MinTier ? MinTier : SanityMeter.Tier;
-        SanityDirector.NoteOpportunityFired(this, tier, forced, extra);
+        SanityDirector.NoteOpportunityFired(player, this, tier, forced, extra);
     }
 
     internal sealed override void Watch(PlayerControllerB player)

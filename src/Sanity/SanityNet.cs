@@ -43,7 +43,7 @@ internal static class SanityNet
         }
     }
 
-    internal static void Tick(PlayerControllerB localPlayer)
+    internal static void Tick()
     {
         NetworkManager? nm = NetworkManager.Singleton;
         if (nm == null || !nm.IsListening || nm.CustomMessagingManager == null)
@@ -79,6 +79,8 @@ internal static class SanityNet
         }
 
         PlayerControllerB? local = gnm.localPlayerController;
+        nm.OnClientStopped += OnNetworkStopped;
+        nm.OnServerStopped += OnNetworkStopped;
         if (nm.IsServer)
         {
             foreach (ulong cid in SupportedClients)
@@ -122,8 +124,15 @@ internal static class SanityNet
 
         try
         {
-            byte localSlot = (byte)gnm.localPlayerController.playerClientId;
-            if (nm.IsServer)
+            ulong rawSlot = gnm.localPlayerController.playerClientId;
+            if (rawSlot > byte.MaxValue)
+            {
+                return;
+            }
+            byte localSlot = (byte)rawSlot;
+            nm.OnClientStopped += OnNetworkStopped;
+        nm.OnServerStopped += OnNetworkStopped;
+        if (nm.IsServer)
             {
                 RelayFromHost(nm, NetworkManager.ServerClientId, localSlot, body, alwaysIfConnected);
             }
@@ -148,6 +157,8 @@ internal static class SanityNet
         nm.CustomMessagingManager.RegisterNamedMessageHandler(HelloChannel, OnHello);
         nm.CustomMessagingManager.RegisterNamedMessageHandler(SpectateChannel, OnSpectate);
 
+        nm.OnClientStopped += OnNetworkStopped;
+        nm.OnServerStopped += OnNetworkStopped;
         if (nm.IsServer)
         {
             hostSupported = true;
@@ -168,6 +179,8 @@ internal static class SanityNet
         {
             try
             {
+                registeredManager.OnClientStopped -= OnNetworkStopped;
+                registeredManager.OnServerStopped -= OnNetworkStopped;
                 registeredManager.OnClientDisconnectCallback -= OnClientDisconnected;
                 if (registeredManager.CustomMessagingManager != null)
                 {
@@ -186,6 +199,11 @@ internal static class SanityNet
         helloRetries = 0;
         nextHelloRetry = 0f;
         SpectatorSync.ResetAll();
+    }
+
+    private static void OnNetworkStopped(bool _)
+    {
+        Reset();
     }
 
     private static void OnClientDisconnected(ulong clientId)
@@ -226,7 +244,9 @@ internal static class SanityNet
                 return;
             }
 
-            if (nm.IsServer)
+            nm.OnClientStopped += OnNetworkStopped;
+        nm.OnServerStopped += OnNetworkStopped;
+        if (nm.IsServer)
             {
                 SupportedClients.Add(senderClientId);
                 SendHello(nm, senderClientId);
@@ -253,7 +273,9 @@ internal static class SanityNet
                 return;
             }
 
-            if (nm.IsServer)
+            nm.OnClientStopped += OnNetworkStopped;
+        nm.OnServerStopped += OnNetworkStopped;
+        if (nm.IsServer)
             {
                 if (!SupportedClients.Contains(senderClientId))
                 {

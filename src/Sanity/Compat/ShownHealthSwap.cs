@@ -13,7 +13,6 @@ namespace Sanity.Compat;
 // and a fake value must never reach that.
 internal static class ShownHealthSwap
 {
-    // Wrap one display method in the swap.
     internal static void Patch(Harmony harmony, MethodBase target)
     {
         harmony.Patch(target,
@@ -28,7 +27,7 @@ internal static class ShownHealthSwap
         __state = -1;
         try
         {
-            PlayerControllerB? player = LocalPlayer();
+            PlayerControllerB? player = PlayerUtil.LocalPlayer();
             if (player != null && Symptoms.PhantomHitSymptom.TryGetShownHealth(player, out int shown))
             {
                 __state = player.health;
@@ -41,8 +40,7 @@ internal static class ShownHealthSwap
         }
     }
 
-    // After the display method (a "finalizer" runs even if the method threw): put the real health back.
-    // (Any error of the method itself is left alone: Harmony passes it on as if we weren't there.)
+    // Restores real health after the display method runs.
     private static void SwapOut(int __state)
     {
         if (__state < 0)
@@ -52,7 +50,7 @@ internal static class ShownHealthSwap
 
         try
         {
-            PlayerControllerB? player = LocalPlayer();
+            PlayerControllerB? player = PlayerUtil.LocalPlayer();
             if (player != null)
             {
                 player.health = __state;
@@ -62,16 +60,5 @@ internal static class ShownHealthSwap
         {
             Safety.Report("the HUD health swap", e);
         }
-    }
-
-    private static PlayerControllerB? LocalPlayer()
-    {
-        GameNetworkManager manager = GameNetworkManager.Instance;
-        if (manager == null)
-        {
-            return null;
-        }
-        PlayerControllerB player = manager.localPlayerController;
-        return player != null ? player : null;
     }
 }

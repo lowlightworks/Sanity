@@ -83,8 +83,11 @@ internal static class DebugLog
             case "PHANTOM_WALKIE":
             case "PHANTOM_WALKIE_END":
             case "PHANTOM_WALKIE_REPLY":
+            case "PHANTOM_HAZARD":
             case "LOST_TIME":
             case "LOST_TIME_END":
+            case "FAKE_SHIP_WARNING":
+            case "FAKE_SHIP_WARNING_END":
                 kind = "symptom";
                 break;
             default:

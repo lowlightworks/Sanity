@@ -15,6 +15,7 @@ internal static class ContentInfo
 {
     internal const string Unknown = "unknown";
     private const int MaxNameLength = 48;
+    private static readonly string[] SourceFieldNames = { "ModName", "contentSourceName" };
 
     private static readonly HashSet<string> VanillaMoons = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -81,9 +82,9 @@ internal static class ContentInfo
             {
                 return "";
             }
-            // The mod it came from: its ModName (from the mod's own LethalLevelLoader info), else the older
+            // The mod it came from: its ModName (from the mod's own LethalLevelLoader info), else the fallback
             // contentSourceName field.
-            foreach (string name in new[] { "ModName", "contentSourceName" })
+            foreach (string name in SourceFieldNames)
             {
                 if (ReadInstance(content, name) is string text && text.Trim().Length > 0)
                 {

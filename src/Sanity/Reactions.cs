@@ -19,12 +19,13 @@ namespace Sanity;
 //
 // What each probe records (key=value, see REACTION rows):
 //   turned / turn_s   directional probes: your view came within 30 degrees of the source, which started 90+ away
+//   looked            all probes: within 1.5 s, turned 90+ deg from start, jerked 120+ deg in 0.5 s, or swept 150+ deg total
 //   yaw_b / yaw_a     head-turn rate (deg/s) in the 3 s before / the 3 s after
 //   v_b / v_a         speed (m/s) in the 3 s before / the 3 s after
 //   stopped           moving at 2+ m/s before, below 0.6 m/s within 3 s
 //   sprinted          not sprinting at the start, sprinting within 3 s
 //   scan / use        pressed scan / use within the window
-//   walkie            pressed your walkie within 20 s (only counted when you carry one: has_walkie)
+//   walkie            pressed your walkie within 20 s (only counted when you carry a powered walkie: has_walkie)
 //   away / toward     directional: moved 2+ m away from / toward the source within 4 s
 // Context: place, company, moving, tier, fear, light on, walkie carried.
 internal static class Reactions
@@ -38,6 +39,11 @@ internal static class Reactions
     private const float ControlQuietBefore = 10f;
     private const float TurnCone = 30f;
     private const float TurnStartMin = 90f;
+    private const float LookAroundSeconds = 1.5f;
+    private const float LookAroundAngle = 90f;
+    private const float JoltSeconds = 0.5f;
+    private const float JoltRotation = 120f;
+    private const float LookAroundTotalRot = 150f;
     private const float StopFrom = 2f;
     private const float StopTo = 0.6f;
     private const float MoveMetres = 2f;
@@ -51,7 +57,10 @@ internal static class Reactions
         internal bool Directional;
         internal Vector3 Source;
         internal float StartAngle;
+        internal float StartYaw;
+        internal float RotShort;
         internal bool Turned;
+        internal bool LookedAround;
         internal float TurnTime = -1f;
         internal float YawBefore;
         internal float SpeedBefore;
@@ -81,6 +90,8 @@ internal static class Reactions
     private static float binTime;
     private static float lastYaw;
     private static bool hasYaw;
+    private static Quaternion lastRot;
+    private static bool hasRot;
     private static Vector3 lastPos;
     private static bool hasPos;
     private static float smoothSpeed;
@@ -101,7 +112,7 @@ internal static class Reactions
         // A control that overlaps a symptom is no control at all.
         Open.RemoveAll(p => !p.Real);
 
-        PlayerControllerB? player = Local();
+        PlayerControllerB? player = PlayerUtil.LocalPlayer();
         if (player == null || !Telemetry.Recording)
         {
             return;
@@ -127,7 +138,11 @@ internal static class Reactions
     {
         Open.Clear();
         hasYaw = false;
+        hasRot = false;
         hasPos = false;
+        smoothSpeed = 0f;
+        bin = 0;
+        binTime = 0f;
         nextControl = -1f;
         System.Array.Clear(YawBins, 0, Bins);
         System.Array.Clear(DistBins, 0, Bins);
@@ -137,14 +152,19 @@ internal static class Reactions
     internal static void Tick(PlayerControllerB player)
     {
         float dt = Time.deltaTime;
-        float yaw = player.gameplayCamera != null ? player.gameplayCamera.transform.eulerAngles.y : player.transform.eulerAngles.y;
+        float yaw = PlayerUtil.YawOf(player);
         float yawDelta = hasYaw ? Mathf.Abs(Mathf.DeltaAngle(lastYaw, yaw)) : 0f;
         lastYaw = yaw;
         hasYaw = true;
         Vector3 here = player.transform.position;
         Vector3 step = hasPos ? here - lastPos : Vector3.zero;
         step.y = 0f;
+        bool teleported = hasPos && step.magnitude >= 4f;
         float dist = step.magnitude < 4f ? step.magnitude : 0f;
+        Quaternion rot = RotOf(player);
+        float rotDelta = hasRot && !teleported ? Quaternion.Angle(lastRot, rot) : 0f;
+        lastRot = rot;
+        hasRot = true;
         lastPos = here;
         hasPos = true;
         if (dt > 0f)
@@ -172,7 +192,8 @@ internal static class Reactions
         if (Time.time >= nextControl)
         {
             nextControl = Time.time + NextGap();
-            if (SanityDirector.SecondsSinceLast >= ControlQuietBefore && !player.isPlayerDead && !player.quickMenuManager.isMenuOpen)
+            if (SanityDirector.SecondsSinceLast >= ControlQuietBefore && !player.isPlayerDead
+                && (player.quickMenuManager == null || !player.quickMenuManager.isMenuOpen))
             {
                 Vector3 bearing = PhantomPlacement.RandomBehindDirection(PhantomPlacement.LookDirection(player));
                 Open.Add(NewProbe(player, false, "control", here + bearing * 8f));
@@ -183,7 +204,7 @@ internal static class Reactions
         {
             Probe probe = Open[i];
             float elapsed = Time.time - probe.T0;
-            Update(player, probe, elapsed, yawDelta, dist);
+            Update(player, probe, elapsed, yaw, yawDelta, rotDelta, dist);
             float window = probe.HasWalkie ? WalkieWindow : Window;
             if (elapsed >= window)
             {
@@ -227,24 +248,25 @@ internal static class Reactions
             T0 = Time.time,
             Directional = source.HasValue,
             Source = source ?? Vector3.zero,
+            StartYaw = PlayerUtil.YawOf(player),
             YawBefore = yawSum / (Bins * BinSeconds),
             SpeedBefore = distSum / (Bins * BinSeconds),
             SprintingAtStart = player.isSprinting,
-            HasWalkie = CarriesPoweredWalkie(player),
+            HasWalkie = PlayerUtil.CarriesWalkie(player, poweredOnly: true),
             StartPos = player.transform.position,
         };
         if (probe.Directional)
         {
             probe.StartAngle = PhantomPlacement.AngleFromLook(player, probe.Source);
         }
-        string place = player.isInsideFactory ? "inside" : player.isInHangarShipRoom ? "ship" : "outside";
+        string place = SanityMeter.PlaceOf(player);
         probe.Place = place;
         probe.BelowCalm = SanityMeter.Tier != SanityTier.Calm;
         probe.Context = Invariant($"place={place} company={(SanityMeter.NearTeammate ? 1 : 0)} moving={(probe.SpeedBefore >= 1f ? 1 : 0)} tier={SanityMeter.Tier} fear={SanityMeter.Fear:F2} light={(LightOn(player) ? 1 : 0)} has_walkie={(probe.HasWalkie ? 1 : 0)}");
         return probe;
     }
 
-    private static void Update(PlayerControllerB player, Probe probe, float elapsed, float yawDelta, float dist)
+    private static void Update(PlayerControllerB player, Probe probe, float elapsed, float yaw, float yawDelta, float rotDelta, float dist)
     {
         if (player.isPlayerDead)
         {
@@ -263,6 +285,16 @@ internal static class Reactions
             }
         }
 
+        if (elapsed <= LookAroundSeconds)
+        {
+            probe.RotShort += rotDelta;
+            if (!probe.LookedAround && (Mathf.Abs(Mathf.DeltaAngle(probe.StartYaw, yaw)) >= LookAroundAngle
+                || (elapsed <= JoltSeconds && probe.RotShort >= JoltRotation)
+                || probe.RotShort >= LookAroundTotalRot))
+            {
+                probe.LookedAround = true;
+            }
+        }
         if (elapsed <= AfterSeconds)
         {
             probe.YawAfter += yawDelta;
@@ -313,33 +345,17 @@ internal static class Reactions
             Text.Append(Invariant($" start_angle={probe.StartAngle:F0} turned={(probe.Turned ? 1 : 0)} turn_s={probe.TurnTime:F1} away={(probe.Away ? 1 : 0)} toward={(probe.Toward ? 1 : 0)}"));
         }
         Text.Append(Invariant($" yaw_b={probe.YawBefore:F0} yaw_a={probe.YawAfter / AfterSeconds:F0} v_b={probe.SpeedBefore:F1} v_a={probe.DistAfter / AfterSeconds:F1}"))
-            .Append(Invariant($" stopped={(probe.Stopped ? 1 : 0)} sprinted={(probe.Sprinted ? 1 : 0)} scan={(probe.Scan ? 1 : 0)} use={(probe.Use ? 1 : 0)} walkie={(probe.Walkie ? 1 : 0)}"))
+            .Append(Invariant($" looked={(probe.LookedAround ? 1 : 0)} stopped={(probe.Stopped ? 1 : 0)} sprinted={(probe.Sprinted ? 1 : 0)} scan={(probe.Scan ? 1 : 0)} use={(probe.Use ? 1 : 0)} walkie={(probe.Walkie ? 1 : 0)}"))
             .Append(' ').Append(probe.Context)
             .Append(" confound=").Append(probe.Confound.Length == 0 ? "none" : probe.Confound.Replace(' ', '_'));
         Telemetry.Event("REACTION", probe.Real ? 1f : 0f, Text.ToString());
         bool clean = probe.Confound.Length == 0;
         DayStats.NoteReaction(probe.Real, probe.Name, probe.Place, probe.BelowCalm, probe.Directional,
-            probe.Turned, probe.Stopped, probe.Sprinted, probe.Scan, clean);
+            probe.Turned, probe.LookedAround, probe.Stopped, probe.Sprinted, probe.Scan, clean);
         if (probe.StatsSound != null)
         {
             DayStats.SoundReaction(probe.StatsSound, probe.Directional, probe.Turned, probe.Stopped, clean);
         }
-    }
-
-    private static bool CarriesPoweredWalkie(PlayerControllerB player)
-    {
-        if (player.ItemSlots == null)
-        {
-            return false;
-        }
-        foreach (GrabbableObject item in player.ItemSlots)
-        {
-            if (item is WalkieTalkie walkie && walkie.isBeingUsed)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     internal static bool LightOn(PlayerControllerB player)
@@ -351,9 +367,8 @@ internal static class Reactions
         return player.currentlyHeldObjectServer is FlashlightItem flashlight && flashlight.isBeingUsed;
     }
 
-    private static PlayerControllerB? Local()
+    private static Quaternion RotOf(PlayerControllerB player)
     {
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        return networkManager != null ? networkManager.localPlayerController : null;
+        return player.gameplayCamera != null ? player.gameplayCamera.transform.rotation : player.transform.rotation;
     }
 }

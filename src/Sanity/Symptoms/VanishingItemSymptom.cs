@@ -5,24 +5,28 @@ using static System.FormattableString;
 
 namespace Sanity.Symptoms;
 
-// An item that isn't there when you reach it. Opportunity symptom: triggers on its own discrete moment the next
-// time an item on the ground is both within 1 m of your reach (the game's grab distance, so a longer reach from upgrades
-// counts; the extra metre so it's gone before you could grab it) and right where you're looking (a narrow cone around
-// the centre of your view, not the screen edge), and wasn't a moment before: you walked up to it while looking at it,
-// or you were already in reach and turned to look at it. Inside the facility or outside, never in the ship. At that
-// moment it's gone. Gone means gone, on your screen: not drawn, its lights off, its sounds muted, nothing to grab
-// (its colliders are off) and nothing to scan (its scan node is off). Scrap and tools alike. It comes back when:
+// An item that isn't there when you reach it. Opportunity symptom: triggers the instant a standalone piece of scrap
+// comes both within 1 m of your reach (the game's grab distance, so a longer reach from upgrades counts; the extra
+// metre so it's gone before you could grab it) and right under your aim (the game's grab ray, or a tight 6-degree cone
+// around the centre of your view), and wasn't a moment before: you walked up to it while looking at it, or turned
+// onto it. Inside or outside, never in the ship. Scrap only, must have a visible mesh right now, and must be obviously
+// standalone (no other visible ground item within 3 m or inside a 20-degree view cone) so clusters never flicker or
+// misfire. At that moment it's gone. Gone means gone, on your screen: not drawn, its lights off, its sounds muted,
+// nothing to grab (its colliders are off) and nothing to scan (its scan node is off). It comes back when:
 //   - you step back out of reach (1 m past it, so the edge doesn't flicker), or
 //   - you look away (it's fully off screen for 0.3 s): it's back when you look again, wherever you are, or
 //   - anyone picks it up or it moves (a teammate, a monster): it shows wherever it really is, or
 //   - you die, leave, or go into the ship, or after 3 minutes whatever happens.
-// Nothing is sent: everyone else still sees it where it is.
-// Never: the docked apparatus, a bee hive, bodies, anything held or still falling.
+// Mirrored visually/audibly for dead spectators without touching colliders.
+// Never: tools, non-scrap, docked apparatus, bee hives, bodies, anything held, falling, phased/invisible, or in a pile.
 internal sealed class VanishingItemSymptom : OpportunitySymptom
 {
-    private const float LookCone = 12f;            // degrees from the centre of your view
+    private const float LookCone = 6f;             // tight degrees around crosshair if grab ray misses small props
     private const float LookAhead = 6f;            // items this far beyond your reach are watched for the approach
     internal const float Lead = 1f;                 // it goes this far before your reach, so you can't grab it first
+    private const float StandaloneRadius = 3f;     // reject if any other visible ground item is within 3 m
+    private const float ClearViewCone = 20f;       // reject if another visible ground item overlaps your view cone
+    private const float ClearViewExtraRange = 4f;  // extra depth beyond reach for clear-view clutter check
     private const float ComeBackSlack = 1f;        // back once you're this far past where it went
     private const float OffScreenSeconds = 0.3f;
     private const float ScreenMargin = 0.1f;       // "fully off screen" allows for the item's size
@@ -55,6 +59,11 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
     private Bounds hiddenBounds;
     private float hiddenSince;
     private float offScreenFor;
+    private static readonly List<Renderer> ScratchRenderers = new List<Renderer>();
+    private static readonly List<Light> ScratchLights = new List<Light>();
+    private static readonly List<Collider> ScratchColliders = new List<Collider>();
+    private static readonly List<AudioSource> ScratchSources = new List<AudioSource>();
+
     private float nextRecheck;
     private readonly List<Renderer> renderers = new List<Renderer>();
     private readonly List<Light> lights = new List<Light>();
@@ -106,13 +115,14 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         {
             return "an item is gone right now";
         }
-        GrabbableObject? looked = LookedAtItem(player, out float reach, out _);
+        GrabbableObject? looked = LookedAtItem(player, out float reach, out Bounds bounds);
         if (looked == null)
         {
             return "no item on the ground where you look";
         }
         string name = looked.itemProperties != null ? looked.itemProperties.itemName : looked.name;
-        return Invariant($"looking at {name} {reach:F1} m (triggers at {player.grabDistance + Lead:F1} m, walking up or turning to it)");
+        string solo = IsStandalone(player, looked, bounds.center) ? "" : " (not standalone)";
+        return Invariant($"looking at {name} {reach:F1} m{solo} (triggers at {player.grabDistance + Lead:F1} m, standalone scrap only)");
     }
 
     protected override void WatchMoment(PlayerControllerB player)
@@ -139,8 +149,8 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         lastLooked = looked;
         lastInReach = inReach;
 
-        // Triggers the moment an item is both in reach and looked at, and wasn't on the last scan.
-        if (baseline || looked == null || !inReach || already)
+        // Triggers the moment a standalone piece of scrap is both in reach and aimed at, and wasn't on the last scan.
+        if (baseline || looked == null || !inReach || already || !IsStandalone(player, looked, bounds.center))
         {
             return;
         }
@@ -159,7 +169,7 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         lastLooked = null;
         string what = looked.itemProperties != null ? looked.itemProperties.itemName : looked.gameObject.name;
         Telemetry.Event("VANISH", looked.scrapValue, Invariant(
-            $"{what} value {looked.scrapValue} at {reachDistance:F1}m (reach {player.grabDistance:F1}m + {Lead:F0}m) {how} {(player.isInsideFactory ? "inside" : "outside")}, {OthersNear(looked, bounds.center)} other items within 2.5 m"));
+            $"{what} value {looked.scrapValue} at {reachDistance:F1}m (reach {player.grabDistance:F1}m + {Lead:F0}m) {how} {(player.isInsideFactory ? "inside" : "outside")} (standalone)"));
         CommitMoment(player);
     }
 
@@ -284,8 +294,8 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
 
     // ---- Which item ----
 
-    // The item on the ground you're looking right at (closest to the centre of your view, in clear sight), with its
-    // distance from your eyes to its nearest point (what your reach is measured against) and its size.
+    // The scrap item on the ground you're aiming right at (grab ray first, then a tight 6-degree cone fallback),
+    // with its distance from your eyes to its nearest point and its bounds.
     internal static GrabbableObject? LookedAtItem(PlayerControllerB player, out float reachDistance, out Bounds bounds)
     {
         reachDistance = 0f;
@@ -296,6 +306,25 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
             return null;
         }
         Transform eye = player.gameplayCamera.transform;
+        int walls = startOfRound != null ? startOfRound.collidersAndRoomMask : 0;
+
+        if (Physics.Raycast(new Ray(eye.position, eye.forward), out RaycastHit rayHit,
+                            player.grabDistance + LookAhead, player.interactableObjectsMask, QueryTriggerInteraction.Collide)
+            && rayHit.collider != null && rayHit.collider.CompareTag("PhysicsProp"))
+        {
+            GrabbableObject rayItem = PropFromCollider(rayHit.collider);
+            if (rayItem != null && Eligible(rayItem, player))
+            {
+                Bounds rayBounds = rayHit.collider.bounds;
+                if (walls == 0 || !Physics.Linecast(eye.position, rayBounds.center, walls, QueryTriggerInteraction.Ignore))
+                {
+                    reachDistance = Vector3.Distance(eye.position, rayHit.collider.ClosestPoint(eye.position));
+                    bounds = rayBounds;
+                    return rayItem;
+                }
+            }
+        }
+
         int count = Physics.OverlapSphereNonAlloc(eye.position, player.grabDistance + LookAhead, Nearby, ItemLayers,
                                                   QueryTriggerInteraction.Collide);
         GrabbableObject? best = null;
@@ -307,12 +336,8 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
             {
                 continue;
             }
-            GrabbableObject item = collider.GetComponent<GrabbableObject>();
-            if (item == null)
-            {
-                item = collider.GetComponentInParent<GrabbableObject>();
-            }
-            if (item == null || item == best || !Eligible(item))
+            GrabbableObject item = PropFromCollider(collider);
+            if (item == null || item == best || !Eligible(item, player))
             {
                 continue;
             }
@@ -323,8 +348,7 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
             {
                 continue;
             }
-            if (startOfRound != null
-                && Physics.Linecast(eye.position, itemBounds.center, startOfRound.collidersAndRoomMask, QueryTriggerInteraction.Ignore))
+            if (walls != 0 && Physics.Linecast(eye.position, itemBounds.center, walls, QueryTriggerInteraction.Ignore))
             {
                 continue;   // behind a wall
             }
@@ -337,31 +361,100 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         return best;
     }
 
-    // Telemetry: other items on the ground within 2.5 m of the one that went.
-    private static readonly Collider[] Around = new Collider[48];
-
-    private static int OthersNear(GrabbableObject item, Vector3 at)
+    private static GrabbableObject PropFromCollider(Collider collider)
     {
-        int count = Physics.OverlapSphereNonAlloc(at, 2.5f, Around, ItemLayers, QueryTriggerInteraction.Collide);
-        HashSet<GrabbableObject> found = new HashSet<GrabbableObject>();
-        for (int i = 0; i < count; i++)
-        {
-            Collider collider = Around[i];
-            GrabbableObject other = collider != null && collider.CompareTag("PhysicsProp") ? collider.GetComponentInParent<GrabbableObject>() : null!;
-            if (other != null && other != item && Eligible(other))
-            {
-                found.Add(other);
-            }
-        }
-        return found.Count;
+        GrabbableObject item = collider.GetComponent<GrabbableObject>();
+        return item != null ? item : collider.GetComponentInParent<GrabbableObject>();
     }
 
-    // An item lying on the ground (or on a shelf) that can vanish believably.
-    private static bool Eligible(GrabbableObject item)
+    // Reused collider buffer for checking whether a piece of scrap is sitting completely alone.
+    private static readonly Collider[] Around = new Collider[48];
+
+    // True when no other visible ground item (scrap, tool, body, hive) sits within 3 m or inside your view cone.
+    private static bool IsStandalone(PlayerControllerB player, GrabbableObject item, Vector3 at)
+    {
+        if (player.gameplayCamera == null)
+        {
+            return false;
+        }
+        Transform eye = player.gameplayCamera.transform;
+
+        int nearCount = Physics.OverlapSphereNonAlloc(at, StandaloneRadius, Around, ItemLayers, QueryTriggerInteraction.Collide);
+        for (int i = 0; i < nearCount; i++)
+        {
+            Collider collider = Around[i];
+            if (collider == null || !collider.CompareTag("PhysicsProp"))
+            {
+                continue;
+            }
+            GrabbableObject other = PropFromCollider(collider);
+            if (other != null && other != item && IsVisibleGroundItem(other))
+            {
+                return false;
+            }
+        }
+
+        StartOfRound startOfRound = StartOfRound.Instance;
+        int walls = startOfRound != null ? startOfRound.collidersAndRoomMask : 0;
+        int viewCount = Physics.OverlapSphereNonAlloc(eye.position, player.grabDistance + ClearViewExtraRange, Around, ItemLayers,
+                                                      QueryTriggerInteraction.Collide);
+        for (int i = 0; i < viewCount; i++)
+        {
+            Collider collider = Around[i];
+            if (collider == null || !collider.CompareTag("PhysicsProp"))
+            {
+                continue;
+            }
+            GrabbableObject other = PropFromCollider(collider);
+            if (other == null || other == item || !IsVisibleGroundItem(other))
+            {
+                continue;
+            }
+            Vector3 center = collider.bounds.center;
+            if (Vector3.Angle(eye.forward, center - eye.position) <= ClearViewCone
+                && (walls == 0 || !Physics.Linecast(eye.position, center, walls, QueryTriggerInteraction.Ignore)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Any physical item actually visible on the ground counts as clutter so piles/bodies/tools block triggering.
+    private static bool IsVisibleGroundItem(GrabbableObject other)
+    {
+        return other.gameObject.activeInHierarchy && !other.isHeld && !other.isPocketed
+            && other.playerHeldBy == null && !other.isHeldByEnemy && HasVisibleRenderer(other);
+    }
+
+    private static bool HasVisibleRenderer(GrabbableObject item)
+    {
+        ScratchRenderers.Clear();
+        item.GetComponentsInChildren(ScratchRenderers);
+        bool visible = false;
+        for (int i = 0; i < ScratchRenderers.Count; i++)
+        {
+            Renderer renderer = ScratchRenderers[i];
+            if (renderer != null && renderer.enabled && !renderer.forceRenderingOff && renderer.gameObject.activeInHierarchy)
+            {
+                visible = true;
+                break;
+            }
+        }
+        ScratchRenderers.Clear();
+        return visible;
+    }
+
+    // A visible piece of scrap lying on the ground in the same area that can vanish believably.
+    private static bool Eligible(GrabbableObject item, PlayerControllerB player)
     {
         if (!item.gameObject.activeInHierarchy || !item.grabbable || item.deactivated || item.isHeld || item.isPocketed
             || item.playerHeldBy != null || item.isHeldByEnemy || item.isInShipRoom || item.isInElevator
-            || item.fallTime < 1f || item is RagdollGrabbableObject)
+            || item.isInFactory != player.isInsideFactory || item.fallTime < 1f || item is RagdollGrabbableObject)
+        {
+            return false;
+        }
+        if (item.itemProperties == null || !item.itemProperties.isScrap || !HasVisibleRenderer(item))
         {
             return false;
         }
@@ -433,38 +526,57 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
     // Switch off every part of the item that shows, sounds or can be touched (and remember which).
     private void HideParts(GrabbableObject item)
     {
-        foreach (Renderer renderer in item.GetComponentsInChildren<Renderer>())
+        ScratchRenderers.Clear();
+        item.GetComponentsInChildren(ScratchRenderers);
+        for (int i = 0; i < ScratchRenderers.Count; i++)
         {
+            Renderer renderer = ScratchRenderers[i];
             if (renderer.enabled && !renderers.Contains(renderer))
             {
                 renderer.enabled = false;
                 renderers.Add(renderer);
             }
         }
-        foreach (Light light in item.GetComponentsInChildren<Light>())
+        ScratchRenderers.Clear();
+
+        ScratchLights.Clear();
+        item.GetComponentsInChildren(ScratchLights);
+        for (int i = 0; i < ScratchLights.Count; i++)
         {
+            Light light = ScratchLights[i];
             if (light.enabled && !lights.Contains(light))
             {
                 light.enabled = false;
                 lights.Add(light);
             }
         }
-        foreach (Collider collider in item.GetComponentsInChildren<Collider>())
+        ScratchLights.Clear();
+
+        ScratchColliders.Clear();
+        item.GetComponentsInChildren(ScratchColliders);
+        for (int i = 0; i < ScratchColliders.Count; i++)
         {
+            Collider collider = ScratchColliders[i];
             if (collider.enabled && !colliders.Contains(collider))
             {
                 collider.enabled = false;
                 colliders.Add(collider);
             }
         }
-        foreach (AudioSource source in item.GetComponentsInChildren<AudioSource>())
+        ScratchColliders.Clear();
+
+        ScratchSources.Clear();
+        item.GetComponentsInChildren(ScratchSources);
+        for (int i = 0; i < ScratchSources.Count; i++)
         {
+            AudioSource source = ScratchSources[i];
             if (!source.mute && !muted.Contains(source))
             {
                 source.mute = true;
                 muted.Add(source);
             }
         }
+        ScratchSources.Clear();
     }
 
     private void Restore(string ended)

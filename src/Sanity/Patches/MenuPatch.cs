@@ -13,6 +13,7 @@ internal static class MenuPatch
     {
         try
         {
+            SanityNet.Reset();
             StatsPanel.Show(__instance);
         }
         catch (Exception e)

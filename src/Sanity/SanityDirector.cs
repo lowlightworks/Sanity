@@ -29,7 +29,7 @@ namespace Sanity;
 internal static class SanityDirector
 {
     // ---- Tuning (checked against playtest telemetry) ----
-    private const float MaxChancePerSecond = 0.024f;  // allows for waves (average x1.09) + opportunity pulls (~33% quieter than 0.030)
+    private const float MaxChancePerSecond = 0.024f;  // allows for waves (average x1.09) + opportunity pulls
     private const float DepthFloor = 0.22f;          // depth the moment you leave Calm, so early Uneasy isn't dead
     private const float DipFloor = 0.1f;             // chance multiplier right after a symptom
     private const float DipRecoverySeconds = 8f;     // how fast the dip recovers (10% right after, ~95% by 24 s)
@@ -47,9 +47,11 @@ internal static class SanityDirector
         new PhantomHitSymptom(),
         new PhantomStepsSymptom(),
         new PhantomWalkieSymptom(),
+        new PhantomHazardSymptom(),
         new FakeLockedDoorSymptom(),
         new VanishingItemSymptom(),
         new LostTimeSymptom(),
+        new FakeShipWarningSymptom(),
         new PresenceSymptom(),
     };
 
@@ -137,12 +139,6 @@ internal static class SanityDirector
     // Called once per frame for the local player, right after the sanity meter.
     internal static void Tick(PlayerControllerB player)
     {
-        // Testing shortcut: F8 forces a symptom now. Only works if EnableDebugKeys is on in the config.
-        if (Plugin.DebugKeys.Value && Keyboard.current != null && Keyboard.current.f8Key.wasPressedThisFrame)
-        {
-            TryPlay(player, forced: true);
-        }
-
         // Off a moon: nothing counts, and every day starts fully recovered (no dip, full weights, no tension).
         if (!SanityMeter.OnMoon)
         {
@@ -162,6 +158,18 @@ internal static class SanityDirector
                 symptom.ResetDay();
             }
             return;
+        }
+
+        if (!Plugin.ModEnabled.Value)
+        {
+            ChancePerSecond = 0f;
+            return;
+        }
+
+        // Testing shortcut: F8 forces a symptom now. Only works if EnableDebugKeys is on in the config.
+        if (Plugin.DebugKeys.Value && Keyboard.current != null && Keyboard.current.f8Key.wasPressedThisFrame)
+        {
+            TryPlay(player, forced: true);
         }
 
         float dt = Time.deltaTime;
@@ -210,7 +218,6 @@ internal static class SanityDirector
         ComputePacing(frequency, out float depth, out float dip, out float tension);
         ChancePerSecond = MaxChancePerSecond * depth * dip * tension * Waves.Multiplier * DayMood.Rate * frequency * ship;
 
-        // Chance this frame = chance per second x the frame's length in seconds.
         if (!Paused && Random.value < ChancePerSecond * dt)
         {
             TryPlay(player, forced: false);
@@ -449,7 +456,7 @@ internal static class SanityDirector
         quietSeconds = 0f;
         LastSymptom = symptom.Name;
         SecondsSinceVisible = 0f;
-        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, source.Length > 0);
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), source.Length > 0);
         Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via);
         Probe(symptom);
         return true;
@@ -586,7 +593,7 @@ internal static class SanityDirector
         tension = 1f + (quietSeconds * frequency) / TensionDoublingSeconds;
     }
 
-    internal static void NoteOpportunityFired(OpportunitySymptom symptom, SanityTier tier, bool forced, string extra = "")
+    internal static void NoteOpportunityFired(PlayerControllerB player, OpportunitySymptom symptom, SanityTier tier, bool forced, string extra = "")
     {
         symptom.SecondsSincePlayed = 0f;
         SecondsSinceLast = 0f;
@@ -594,7 +601,7 @@ internal static class SanityDirector
         quietSeconds = 0f;
         LastSymptom = symptom.Name;
         string via = forced ? " (debug menu)" : "";
-        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, forced);
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), forced);
         Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via + extra);
         Probe(symptom);
     }

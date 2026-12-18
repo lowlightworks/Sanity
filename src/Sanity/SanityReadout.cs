@@ -30,8 +30,8 @@ internal sealed class SanityReadout : MonoBehaviour
         string ago = SanityDirector.SecondsSinceLast > 9000f ? "-" : $"{SanityDirector.SecondsSinceLast:F0}s ago";
         GUI.Label(new Rect(10, 30, 600, 25), $"Symptom chance: {chance:F3}/s (~{chance * 60f:F1}/min)   last: {SanityDirector.LastSymptom} ({ago})");
 
-        // The Presence while it's around: what it is, where, and what it just did (newest first).
-        GameNetcodeStuff.PlayerControllerB? player = GameNetworkManager.Instance != null ? GameNetworkManager.Instance.localPlayerController : null;
+        // The Presence while it's around: what it is, where, and what it just did.
+        GameNetcodeStuff.PlayerControllerB? player = PlayerUtil.LocalPlayer();
         if (player != null && Symptoms.PresenceSymptom.Active)
         {
             GUI.Label(new Rect(10, 50, 900, 25), "Presence: " + Symptoms.PresenceSymptom.DebugState(player));

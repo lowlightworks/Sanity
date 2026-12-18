@@ -10,7 +10,7 @@ using UnityEngine;
 namespace Sanity;
 
 // The anonymous stats: one small packet per player per in-game day, built from direct structured calls from gameplay,
-// the director, reaction probes, and telemetry events (no log sentence parsing): the time budget, trips inside, the
+// the director, reaction probes, and telemetry events: the time budget, trips inside, the
 // monsters on the moon, each phantom sound, and the day's context (moon, interior, weather, mood...), re-read once a
 // second while on the moon.
 // The day ends when the ship is back in orbit, the game is closed ("quit"), or the round is gone ("disconnected").
@@ -20,11 +20,10 @@ namespace Sanity;
 // -1, never an error: anything that fails is skipped and the rest of the packet still goes.
 internal static class DayStats
 {
-    internal const int SchemaVersion = 2;
+    internal const int SchemaVersion = 3;
     private const int MaxSounds = 30;
     private const int MaxMonsters = 30;
     private const float FearLine = 0.1f;          // the game's own "tension" line
-    private const float EveningFraction = 0.63f;  // the game's Sundown
 
     // A new random number every game launch: tells one launch's days apart (and retries apart), nothing more.
     internal static readonly string SessionId = Guid.NewGuid().ToString("N").Substring(0, 12);
@@ -51,8 +50,8 @@ internal static class DayStats
 
     // Reactions (unconfounded probes only): per symptom key, plus place-split control baselines.
     private static readonly Dictionary<string, int[]> ReactionCounts = new Dictionary<string, int[]>();
-    private const int Probes = 0, Directional = 1, Turned = 2, Stopped = 3, Sprinted = 4, Scanned = 5,
-        PlaceInside = 6, PlaceOutside = 7, PlaceShip = 8, RSize = 9;
+    private const int Probes = 0, Directional = 1, Turned = 2, LookedAround = 3, Stopped = 4, Sprinted = 5, Scanned = 6,
+        PlaceInside = 7, PlaceOutside = 8, PlaceShip = 9, RSize = 10;
 
     // Each phantom sound: which monster, why picked, pool size, jumpiness, where, ground, and probe reaction.
     private sealed class Sound
@@ -189,7 +188,7 @@ internal static class DayStats
             {
                 fear += dt;
             }
-            if (SanityMeter.DayFraction >= EveningFraction)
+            if (SanityMeter.DayFraction >= SanityMeter.SundownStart)
             {
                 evening += dt;
             }
@@ -235,7 +234,7 @@ internal static class DayStats
         }
     }
 
-    // ---- Structured ingestion (no text parsing) ----
+    // ---- Structured ingestion ----
 
     internal static void NoteInsideTrip(float seconds)
     {
@@ -311,7 +310,7 @@ internal static class DayStats
     }
 
     internal static void NoteReaction(bool real, string name, string place, bool belowCalm, bool directional,
-        bool turned, bool stopped, bool sprinted, bool scanned, bool clean)
+        bool turned, bool lookedAround, bool stopped, bool sprinted, bool scanned, bool clean)
     {
         if (!active || !clean)
         {
@@ -332,6 +331,7 @@ internal static class DayStats
         r[Probes]++;
         if (directional) r[Directional]++;
         if (turned) r[Turned]++;
+        if (lookedAround) r[LookedAround]++;
         if (stopped) r[Stopped]++;
         if (sprinted) r[Sprinted]++;
         if (scanned) r[Scanned]++;
@@ -371,7 +371,7 @@ internal static class DayStats
             {
                 Monster = ContentInfo.Clean(monster),
                 Source = ContentInfo.MonsterSource(example),
-                Place = player.isInsideFactory ? "inside" : player.isInHangarShipRoom ? "ship" : "outside",
+                Place = SanityMeter.PlaceOf(player),
                 Ground = GroundName(player),
                 Origin = origin,
                 Pool = poolSize,
@@ -517,8 +517,8 @@ internal static class DayStats
                 {
                     int[] n = r.Value;
                     o.Obj(r.Key, s => s.Num("probes", n[Probes]).Num("directional", n[Directional]).Num("turned", n[Turned])
-                        .Num("stopped", n[Stopped]).Num("sprinted", n[Sprinted]).Num("scanned", n[Scanned])
-                        .Num("inside", n[PlaceInside]).Num("outside", n[PlaceOutside]).Num("ship", n[PlaceShip]));
+                        .Num("looked_around", n[LookedAround]).Num("stopped", n[Stopped]).Num("sprinted", n[Sprinted])
+                        .Num("scanned", n[Scanned]).Num("inside", n[PlaceInside]).Num("outside", n[PlaceOutside]).Num("ship", n[PlaceShip]));
                 }
             })
             .Arr("sounds", Sounds, (s, a) => a.Str("monster", s.Monster).Str("source", s.Source).Str("place", s.Place)
@@ -594,12 +594,12 @@ internal static class DayStats
     private static int TeammatesAlive()
     {
         StartOfRound startOfRound = StartOfRound.Instance;
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        if (startOfRound == null || startOfRound.allPlayerScripts == null || networkManager == null)
+        PlayerControllerB? local = PlayerUtil.LocalPlayer();
+        if (startOfRound == null || startOfRound.allPlayerScripts == null || local == null)
         {
             return -1;
         }
-        return startOfRound.allPlayerScripts.Count(p => p != null && p != networkManager.localPlayerController
+        return startOfRound.allPlayerScripts.Count(p => p != null && p != local
             && p.isPlayerControlled && !p.isPlayerDead);
     }
 
