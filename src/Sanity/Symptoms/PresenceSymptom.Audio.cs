@@ -1,22 +1,13 @@
 using System.Collections;
 using System.Collections.Generic;
-
 using GameNetcodeStuff;
-
 using UnityEngine;
-
 using static System.FormattableString;
-
-
 
 namespace Sanity.Symptoms;
 
-
-
 internal sealed partial class PresenceSymptom
-
 {
-
     // ---- Audio, surface, environment & foley ----
 
     private static void PlaySingleStep(PlayerControllerB player, bool sprinting)
@@ -199,7 +190,7 @@ internal sealed partial class PresenceSymptom
             {
                 continue;
             }
-            if (!Observed && Seen(player, dPlayer, p))
+            if (Seen(player, dPlayer, p))
             {
                 continue;
             }
@@ -228,7 +219,7 @@ internal sealed partial class PresenceSymptom
             {
                 continue;
             }
-            if (!Observed && Seen(player, dPlayer, p))
+            if (Seen(player, dPlayer, p))
             {
                 continue;
             }
@@ -303,7 +294,7 @@ internal sealed partial class PresenceSymptom
             {
                 continue;
             }
-            if (!Observed && Seen(player, dPlayer, p))
+            if (Seen(player, dPlayer, p))
             {
                 continue;
             }
@@ -351,7 +342,7 @@ internal sealed partial class PresenceSymptom
             {
                 continue;
             }
-            if (!Observed && Seen(player, dPlayer, p))
+            if (Seen(player, dPlayer, p))
             {
                 continue;
             }

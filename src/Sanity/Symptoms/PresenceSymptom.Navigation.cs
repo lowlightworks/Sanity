@@ -1,19 +1,11 @@
 using GameNetcodeStuff;
-
 using UnityEngine;
-
 using UnityEngine.AI;
-
-
 
 namespace Sanity.Symptoms;
 
-
-
 internal sealed partial class PresenceSymptom
-
 {
-
     // ---- Movement & stride-driven footsteps ----
 
     private static void MoveAlongPath(PlayerControllerB player, float distance, bool walk, bool forceRetreat = false)
@@ -31,30 +23,39 @@ internal sealed partial class PresenceSymptom
             nextRepath = 0f;
         }
 
-        float walkSpeed = 2.6f * PaceScale(player);
+        float walkBase = WalkPace(player);
+        float sprintBase = SprintPace(player);
         float speed;
         if (state == State.Withdraw)
         {
-            speed = walkSpeed;
+            speed = walkBase * 0.95f;
         }
         else if (forceRetreat)
         {
-            speed = walkSpeed * 1.65f;
+            speed = sprintBase;
         }
         else if (wave == Wave.Surge)
         {
-            speed = Mathf.Max(playerSpeed * 1.25f, walkSpeed * 1.45f);
+            speed = Mathf.Clamp(Mathf.Max(playerSpeed * 1.15f, sprintBase * 0.85f), walkBase * 1.2f, sprintBase);
         }
         else
         {
             float want = wave == Wave.Observe ? 8f : 5.5f;
             if (playerSpeed < 0.5f && distance <= want + 1.5f)
             {
-                speed = 0f;
+                if (hasGoal && Vector3.Distance(position, goalPoint) > 1.2f)
+                {
+                    speed = walkBase * 0.55f;
+                }
+                else
+                {
+                    speed = 0f;
+                    nextEnvCueAt = Mathf.Min(nextEnvCueAt, Time.time + Random.Range(1.2f, 2.5f));
+                }
             }
             else
             {
-                speed = Mathf.Max(playerSpeed, distance > want + 2.5f ? walkSpeed * 1.3f : walkSpeed * 0.95f);
+                speed = Mathf.Clamp(Mathf.Max(playerSpeed * 1.05f, distance > want + 2.5f ? walkBase * 1.25f : walkBase * 0.95f), walkBase * 0.85f, sprintBase);
             }
         }
 
@@ -121,6 +122,7 @@ internal sealed partial class PresenceSymptom
                 if (retreatStepsLeft > 0)
                 {
                     retreatStepsLeft--;
+                    retreatStepsTaken++;
                     PlaySingleStep(player, sprinting: true);
                 }
             }
@@ -174,10 +176,22 @@ internal sealed partial class PresenceSymptom
                 Vector3 candidate = here + dir * Random.Range(minBand, maxBand);
                 if (PhantomPlacement.TrySample(here, candidate, height, 4f, out Vector3 sampled)
                     && !Seen(player, Vector3.Distance(here, sampled), sampled)
-                    && NavMesh.CalculatePath(position, sampled, NavMesh.AllAreas, Path)
-                    && Path.status == NavMeshPathStatus.PathComplete)
+                    && NavMesh.CalculatePath(position, sampled, NavMesh.AllAreas, Path))
                 {
-                    return sampled;
+                    if (Path.status == NavMeshPathStatus.PathComplete)
+                    {
+                        return sampled;
+                    }
+                    if (Path.status == NavMeshPathStatus.PathPartial && Path.corners.Length > 1)
+                    {
+                        Vector3 end = Path.corners[Path.corners.Length - 1];
+                        if (Vector3.Distance(position, end) >= 2.5f
+                            && Vector3.Distance(here, end) >= 3.5f
+                            && !Seen(player, Vector3.Distance(here, end), end))
+                        {
+                            return end;
+                        }
+                    }
                 }
             }
         }
@@ -188,6 +202,22 @@ internal sealed partial class PresenceSymptom
         {
             return onPath;
         }
+
+        // Local unseen NavMesh pacing fallback for tight or sectioned modded interiors.
+        float localHeight = inside ? 3.5f : 7f;
+        for (int i = 0; i < 4; i++)
+        {
+            Vector3 offset = Quaternion.AngleAxis(Random.Range(0f, 360f), Vector3.up) * Vector3.forward * Random.Range(3f, 7f);
+            if (PhantomPlacement.TrySample(position, position + offset, localHeight, 2f, out Vector3 localPoint)
+                && Vector3.Distance(here, localPoint) >= 3.5f
+                && !Seen(player, Vector3.Distance(here, localPoint), localPoint))
+            {
+                return localPoint;
+            }
+        }
+
+        nextGoalAt = Time.time + 2f;
+        nextEnvCueAt = Mathf.Min(nextEnvCueAt, Time.time + 1.0f);
         return position;
     }
 
@@ -337,16 +367,46 @@ internal sealed partial class PresenceSymptom
         Vector3 origin = player.transform.position;
         Vector3 look = PhantomPlacement.LookDirection(player);
         float height = inside ? 3.5f : 7f;
+        Vector3 fallback = Vector3.zero;
+        bool hasFallback = false;
         for (int attempt = 0; attempt < 10; attempt++)
         {
             float sideAngle = (attempt < 5 ? flankSide : -flankSide) * Random.Range(100f, 165f);
             Vector3 dir = Quaternion.AngleAxis(sideAngle, Vector3.up) * look;
-            Vector3 candidate = position + dir * Random.Range(4f, 8.5f);
-            if (PhantomPlacement.TrySample(origin, candidate, height, 3.5f, out point)
-                && !Seen(player, Vector3.Distance(origin, point), point))
+            Vector3 candidate = position + dir * Random.Range(6.5f, 12f);
+            if (!PhantomPlacement.TrySample(origin, candidate, height, 3.5f, out Vector3 sampled)
+                || Seen(player, Vector3.Distance(origin, sampled), sampled))
             {
-                return true;
+                continue;
             }
+            if (!hasFallback)
+            {
+                fallback = sampled;
+                hasFallback = true;
+            }
+            if (NavMesh.CalculatePath(position, sampled, NavMesh.AllAreas, Path))
+            {
+                if (Path.status == NavMeshPathStatus.PathComplete)
+                {
+                    point = sampled;
+                    return true;
+                }
+                if (Path.status == NavMeshPathStatus.PathPartial && Path.corners.Length > 1)
+                {
+                    Vector3 lastCorner = Path.corners[Path.corners.Length - 1];
+                    if (Vector3.Distance(position, lastCorner) >= 3.5f
+                        && !Seen(player, Vector3.Distance(origin, lastCorner), lastCorner))
+                    {
+                        point = lastCorner;
+                        return true;
+                    }
+                }
+            }
+        }
+        if (hasFallback)
+        {
+            point = fallback;
+            return true;
         }
         point = Vector3.zero;
         return false;

@@ -3,6 +3,20 @@
 The technical version of [CHANGELOG.md](../CHANGELOG.md): what changed, with the numbers and where it lives in the
 code. For how everything works now, see [design.md](design.md).
 
+## 0.2.1 (2026-12-18)
+
+### Fixed
+- **Modded/reserved slot key removal** (`Symptoms/FakeLockedDoorSymptom.cs`): wrapped `DespawnHeldObject` and `DestroyItemInSlotAndSync` in safe fallback removal (`ClearSlotIcon`, `FallbackDespawnKey` clearing local slot state, syncing via `DestroyItemInSlotServerRpc`, and server-despawning `NetworkObject`) so keys in modded reserved slots (such as `ReservedKeySlot`) are still consumed cleanly without throwing or blocking door restoration.
+- **Presence pace, retreats, pauses, and debug marker** (`Symptoms/PresenceSymptom.cs`, `PresenceSymptom.Navigation.cs`, `PresenceSymptom.Audio.cs`):
+  - Added live `observedWalkSpeed` / `observedSprintSpeed` tracking (`WalkPace` `3.8-8.0 m/s`, `SprintPace` `7.5-15.0 m/s`) and matched step strides (`WalkStride = 1.65f`, `RunStride = 2.4f`, `RunSpeed = 6.2f`, `MinWalkStepGap = 0.38f`, `MinRunStepGap = 0.22f`) so movement keeps pace with vanilla and speed-modded lobbies instead of running in place.
+  - Extended turn retreats (`4-6` steps, `2.6 s` cap, `6.5-12 m` reachable NavMesh cover search, immediate `BreakLosOrEnd` if still in sight when finished, `0.8-1.5 s` post-retreat pause).
+  - Kept Presence active when the player pauses (finishing cautious flank steps or pulling `nextEnvCueAt` closer) and in tight modded interiors (accepting partial NavMesh flank paths and adding a local unseen pacing fallback; tightened `nextEnvCueAt` to `2.5-4.5 s` initial / `3.0-5.5 s` ongoing).
+  - Removed `Observed` suppression so the `ShowPresence` red ball is purely visual and no longer disables retreats or unseen checks.
+
+### Changed
+- **Solo footsteps & Uneasy audibility** (`Symptoms/PhantomStepsSymptom.cs`, `Symptoms/PhantomSoundSymptom.cs`): scaled `PhantomStepsSymptom.WeightAt` by `SoloWeightScale = 0.35f` when playing solo (keeping `Follow` mode intact), and pulled Uneasy distances closer (`PhantomSound` `10-16 m` -> `8-13 m`, `PhantomSteps` Pass `8-13 m` -> `6.5-11 m`).
+- **Sprint hold window** (`SprintHold.cs`): increased `HoldSeconds` from `10f` to `15f` so held sound and footstep rolls survive longer sprints.
+
 ## 0.2.0 (2026-12-18)
 
 ### New

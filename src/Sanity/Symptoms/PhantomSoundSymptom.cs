@@ -667,8 +667,8 @@ internal sealed class PhantomSoundSymptom : Symptom
         }
         else
         {
-            min = 10f;
-            max = 16f;
+            min = 8f;
+            max = 13f;
         }
     }
 

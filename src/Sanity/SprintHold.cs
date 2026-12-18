@@ -12,7 +12,7 @@ namespace Sanity;
 // Telemetry: SYMPTOM_ARMED when held, SYMPTOM "(held while you sprinted)" when it plays, SYMPTOM_DROPPED if it doesn't.
 internal static class SprintHold
 {
-    private const float HoldSeconds = 10f;
+    private const float HoldSeconds = 15f;
     private const float MinGapSeconds = 5f;    // as armed symptoms: never right on top of another symptom you noticed
     private const float RetrySeconds = 0.5f;   // a failed attempt (no spot, not walking yet) is tried again this often
 

@@ -151,7 +151,7 @@ an ambient symptom; when you walk past or nothing matches, zero turns are wasted
 
 **Held while you sprint:** phantom sounds and steps would be drowned out by your own footsteps, so one drawn while you
 sprint is held instead of skipped (`SprintHold.cs`). The roll is spent and the director carries on. It plays as soon as
-you stop sprinting (if it still makes sense), or is dropped after 10 s. One at a time.
+you stop sprinting (if it still makes sense), or is dropped after 15 s. One at a time.
 
 **Peaks and relaxing:** after a big moment (dread, a rush reaching you, the death static, Breaking hits, the
 Presence's finale) the crisis passes sooner and the director rests for 50 s.
@@ -195,13 +195,13 @@ wall muffling stay true.
 - **Phantom sound:** a real monster's sound with nothing there, only from monsters that fit this moon and where you
   are. Holds back on tiny monster pools (1-2 monsters), avoids repeating the same monster right away (~3.5 min
   recovery), favors monsters you recently detected, and keeps at least 8 m clear of a real monster of the same kind.
-  Never plays while inside the ship. Distance by tier: Uneasy 10-16 m, Disturbed 6-11 m, Breaking 3.5-7 m (rhythmic
+  Never plays while inside the ship. Distance by tier: Uneasy 8-13 m, Disturbed 6-11 m, Breaking 3.5-7 m (rhythmic
   sounds approach you at Breaking). A night monster that isn't out yet (and hasn't been detected) is heard only about a
   third of the time before late afternoon. Drawn while you sprint, it waits for you to slow down (see the director).
-- **Phantom steps:** the game's own footsteps with nobody there. Uneasy: someone walking past 8-13 m away. Disturbed:
-  steps following you 6-9 m behind, a beat after each of yours. Breaking: a sprint from 10-12 m that closes in to
-  1.5-2.5 m behind you. Looking toward them ends it. Never with a teammate within 15 m. Drawn while you sprint, they
-  wait for you to slow down (see the director).
+- **Phantom steps:** the game's own footsteps with nobody there (lower weight in solo play). Uneasy: someone walking
+  past 6.5-11 m away. Disturbed: steps following you 6-9 m behind, a beat after each of yours. Breaking: a sprint from
+  10-12 m that closes in to 1.5-2.5 m behind you. Looking toward them ends it. Never with a teammate within 15 m. Drawn
+  while you sprint, they wait for you to slow down (see the director).
 - **Phantom walkie:** your walkie clicks on as if a teammate pressed theirs. Uneasy: silence. Disturbed: something
   faint (their footsteps, or a soft monster sound near them). Breaking: a monster sound up close, cut off, or now and
   then the static of a teammate dying. Needs another player with a walkie who isn't in plain view.
@@ -258,8 +258,8 @@ wall muffling stay true.
   (Cautious, Stalker, Surging at Disturbed+): floor-accurate footsteps, dragging steps, gear/jump/flashlight foley,
   3D walkie clicks (when a walkie is carried in multiplayer), and audio at nearby unseen doors, entrances, unoccupied
   vents, steam valves, and localized powered-bulb flickers. Opens immediately (0.1-0.3 s), flanks around intersections,
-  takes one step too late when you stop suddenly, and retreats 3-5 brisk steps around cover when you turn toward it
-  (up to twice per episode, never freezing invisibly in open view). At Breaking, finishes in a 3-beat climax (local
+  takes one step too late when you stop suddenly, matches your actual walking and sprinting pace, and retreats 4-6 brisk
+  steps around cover when you turn toward it (up to twice per episode, never freezing invisibly in open view). At Breaking, finishes in a 3-beat climax (local
   flicker + closing sprint, then phantom hit or shove whiff, then phantom dread). Ends early if a teammate comes
   within 8 m, you die, enter the ship, or change area.
 
@@ -386,7 +386,7 @@ footstep helpers live in `src/Sanity/PlayerUtil.cs`; larger systems split cleanl
 
 | Issue | Status |
 |---|---|
-| Phantom sounds and steps can't play while you sprint (your own steps would drown them out). | Now held for up to 10 s until you slow down; if you keep sprinting, that one is lost. |
+| Phantom sounds and steps can't play while you sprint (your own steps would drown them out). | Now held for up to 15 s until you slow down; if you keep sprinting, that one is lost. |
 | Lost time can still be missed if you don't look at the clock or the sky. | Now always deep dusk/night (9-10:05 PM) with the game's own time-of-day music cue. |
 | Phantom sounds and the phantom hit's attack sound only imitate vanilla monsters. On moons with mostly modded monsters there are fewer sounds and fewer hits. | Planned: modded monster support (reading any monster's own sounds). |
 | Some items (seen with flasks) act oddly when they vanish. | Being investigated (the development log records which parts were hidden). |

@@ -3,6 +3,17 @@
 The full technical breakdown of every version lives in the
 [detailed changelog](https://github.com/lowlightworks/Sanity/blob/main/docs/CHANGELOG-detailed.md) (heavy spoilers).
 
+## 0.2.1 (2026-12-18)
+
+Quick hotfix after 0.2.0 to smooth out a few rough edges.
+
+### Fixed
+- Fixed an error that could happen when using keys stored in modded inventory slots.
+- Fixed a few movement and pacing issues with some of the reworked 0.2.0 scares, especially alongside speed or stamina mods.
+
+### Changed
+- Small audio and balance tweaks to make early scares land a bit better and improve solo play.
+
 ## 0.2.0 (2026-12-18)
 
 A bigger polish and content pass following the 0.1.0 data. Added a few new ways for the game to mess with you when

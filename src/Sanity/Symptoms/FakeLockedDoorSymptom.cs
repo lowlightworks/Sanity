@@ -564,17 +564,40 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         HUDManager hud = HUDManager.Instance;
         if (player.currentlyHeldObjectServer == key)
         {
-            player.DespawnHeldObject();   // what the game does when a key is used
-            return "held";
+            try
+            {
+                player.DespawnHeldObject();   // what the game does when a key is used
+                return "held";
+            }
+            catch (System.Exception)
+            {
+                int heldSlot = player.currentItemSlot;
+                player.currentlyHeldObjectServer = null;
+                player.isHoldingObject = false;
+                player.twoHanded = false;
+                if (player.ItemOnlySlot == key)
+                {
+                    player.ItemOnlySlot = null;
+                }
+                if (player.ItemSlots != null)
+                {
+                    for (int i = 0; i < player.ItemSlots.Length; i++)
+                    {
+                        if (player.ItemSlots[i] == key)
+                        {
+                            player.ItemSlots[i] = null;
+                        }
+                    }
+                }
+                ClearSlotIcon(hud, heldSlot);
+                FallbackDespawnKey(player, key, heldSlot);
+                return "held (fallback)";
+            }
         }
         if (player.ItemOnlySlot == key)
         {
-            if (hud != null && hud.itemOnlySlotIcon != null)
-            {
-                hud.itemOnlySlotIcon.enabled = false;
-            }
-            DestroyNonHeldSlot(player, 50);
-            return "utility slot";
+            ClearSlotIcon(hud, 50);
+            return DestroyNonHeldSlot(player, 50, key) ? "utility slot (fallback)" : "utility slot";
         }
         if (player.ItemSlots == null)
         {
@@ -587,28 +610,31 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
                 continue;
             }
             // The game's removal only clears a slot's icon when you're holding something, so clear it here.
-            if (hud != null && hud.itemSlotIcons != null && i < hud.itemSlotIcons.Length && hud.itemSlotIcons[i] != null)
-            {
-                hud.itemSlotIcons[i].enabled = false;
-            }
-            DestroyNonHeldSlot(player, i);
-            return "slot " + i;
+            ClearSlotIcon(hud, i);
+            return DestroyNonHeldSlot(player, i, key) ? Invariant($"slot {i} (fallback)") : "slot " + i;
         }
         return "not in a slot";
     }
 
     // Vanilla DestroyItemInSlot indexes HUDManager.itemSlotIcons[slotIndex] without bounds checks whenever
     // isHoldingObject is true, throwing IndexOutOfRangeException on slot 50 (utility) or ReservedItemSlot slots.
-    private static void DestroyNonHeldSlot(PlayerControllerB player, int slotIndex)
+    // Modded slot patches can also throw inside DestroyItemInSlot on reserved slots, so fall back cleanly.
+    private static bool DestroyNonHeldSlot(PlayerControllerB player, int slotIndex, KeyItem key)
     {
         bool restoreHolding = player.isHoldingObject && player.currentItemSlot != slotIndex;
         if (restoreHolding)
         {
             player.isHoldingObject = false;
         }
+        bool usedFallback = false;
         try
         {
             player.DestroyItemInSlotAndSync(slotIndex);
+        }
+        catch (System.Exception)
+        {
+            usedFallback = true;
+            FallbackDespawnKey(player, key, slotIndex);
         }
         finally
         {
@@ -616,6 +642,65 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
             {
                 player.isHoldingObject = true;
             }
+        }
+        return usedFallback;
+    }
+
+    private static void ClearSlotIcon(HUDManager? hud, int slotIndex)
+    {
+        if (hud == null)
+        {
+            return;
+        }
+        if (slotIndex == 50)
+        {
+            if (hud.itemOnlySlotIcon != null)
+            {
+                hud.itemOnlySlotIcon.enabled = false;
+            }
+            return;
+        }
+        if (hud.itemSlotIcons != null && slotIndex >= 0 && slotIndex < hud.itemSlotIcons.Length && hud.itemSlotIcons[slotIndex] != null)
+        {
+            hud.itemSlotIcons[slotIndex].enabled = false;
+        }
+    }
+
+    private static void FallbackDespawnKey(PlayerControllerB player, KeyItem key, int slotIndex)
+    {
+        if (slotIndex == 50)
+        {
+            if (player.ItemOnlySlot == key)
+            {
+                player.ItemOnlySlot = null;
+            }
+        }
+        else if (player.ItemSlots != null && slotIndex >= 0 && slotIndex < player.ItemSlots.Length && player.ItemSlots[slotIndex] == key)
+        {
+            player.ItemSlots[slotIndex] = null;
+        }
+
+        ClearSlotIcon(HUDManager.Instance, slotIndex);
+
+        try
+        {
+            player.DestroyItemInSlotServerRpc(slotIndex);
+        }
+        catch (System.Exception)
+        {
+            // Modded slot indices can reject synced slot RPCs; keep the local door interaction clean.
+        }
+
+        try
+        {
+            if (player.IsServer && key != null && key.NetworkObject != null && key.NetworkObject.IsSpawned)
+            {
+                key.NetworkObject.Despawn(true);
+            }
+        }
+        catch (System.Exception)
+        {
+            // Never let a failed network despawn leave the fake locked door stuck or break the key hook.
         }
     }
 

@@ -9,7 +9,7 @@ namespace Sanity.Symptoms;
 // Footsteps with nobody there. The game's own footstep sounds, played the way it plays a player's (or a Masked's)
 // steps: same clips, pitch spread and walking/sprinting volume, never the same clip twice in a row
 // (PlayerControllerB.PlayFootstepSound). In a group the first thought is a teammate; then nobody is there.
-//   Uneasy    pass:   3-6 walking steps 8-13 m behind or beside you: someone walking past.
+//   Uneasy    pass:   3-6 walking steps 6.5-11 m behind or beside you: someone walking past.
 //   Disturbed follow: walking steps 6-9 m behind you, on the path you just walked. Each one comes a beat after one of
 //                     your own steps (sprint and they sprint), they stop when you stop, and they stop for good once
 //                     you look toward them. 6-14 steps. Only starts while you're walking.
@@ -42,9 +42,10 @@ internal sealed class PhantomStepsSymptom : Symptom
     // Pass (Uneasy).
     private const int PassMinSteps = 3;
     private const int PassMaxSteps = 6;
-    private const float PassMinDistance = 8f;       // further away is too easy to miss
-    private const float PassMaxDistance = 13f;
+    private const float PassMinDistance = 6.5f;     // further away is too easy to miss
+    private const float PassMaxDistance = 11f;
     private const float Stride = 0.75f;              // metres per walking step
+    private const float SoloWeightScale = 0.35f;
 
     // Follow (Disturbed).
     private const int FollowMinSteps = 6;
@@ -116,6 +117,13 @@ internal sealed class PhantomStepsSymptom : Symptom
     internal override SanityTier MinTier => SanityTier.Uneasy;
 
     internal override float BaseWeight => 0.9f;
+
+    internal override float WeightAt(SanityTier tier)
+    {
+        StartOfRound startOfRound = StartOfRound.Instance;
+        bool solo = startOfRound != null && startOfRound.connectedPlayersAmount == 0;
+        return solo ? BaseWeight * SoloWeightScale : BaseWeight;
+    }
 
     internal override float RecoverySeconds => 120f;
 

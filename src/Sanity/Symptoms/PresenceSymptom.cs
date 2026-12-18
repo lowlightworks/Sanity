@@ -13,7 +13,7 @@ namespace Sanity.Symptoms;
 //   - Immediate opening cue (0.1-0.3 s) so the first moments hook immediately.
 //   - Flanking & pace-matched stalking across shifting personality waves (Cautious, Stalker, Surging).
 //   - "One step too late": sudden stops trigger 1 extra step 0.25-0.45 s later, then silence.
-//   - Retreating steps on turn: looking toward it triggers 3-5 brisk retreating steps around cover (max 2/episode),
+//   - Retreating steps on turn: looking toward it triggers 4-6 brisk retreating steps around cover (max 2/episode),
 //     optionally punctuated by a door creak or localized bulb flicker. Never freezes invisibly in open view.
 //   - Breaking climax: 3-beat choreographed coroutine (local flicker + closing sprint -> PhantomHit or shove whiff ->
 //     PhantomDread fear spike) with a single SanityDirector.Peak("presence") at the end.
@@ -74,11 +74,11 @@ internal sealed partial class PresenceSymptom : Symptom
     private const float TurnAngle = 55f;
     private const float TurnMaxDistance = 22f;
     private const int MaxTurnRetreats = 2;
-    private const float RunSpeed = 5.2f;
-    private const float WalkStride = 0.78f;
-    private const float RunStride = 1.05f;
-    private const float MinWalkStepGap = 0.36f;
-    private const float MinRunStepGap = 0.25f;
+    private const float RunSpeed = 6.2f;
+    private const float WalkStride = 1.65f;
+    private const float RunStride = 2.4f;
+    private const float MinWalkStepGap = 0.38f;
+    private const float MinRunStepGap = 0.22f;
     private const float FlickerRadius = 9f;
     private const float FlickerGap = 10f;
     private const int MaxFlickers = 3;
@@ -88,6 +88,8 @@ internal sealed partial class PresenceSymptom : Symptom
     // Player pace tracking.
     private static float playerSpeed;
     private static float recentPeakSpeed;
+    private static float observedWalkSpeed = 4.6f;
+    private static float observedSprintSpeed = 9.5f;
     private static Vector3 lastPlayerPosition;
     private static bool hasLastPosition;
 
@@ -127,6 +129,7 @@ internal sealed partial class PresenceSymptom : Symptom
     private static float lastAudioAt = -9999f;
     private static int turnRetreats;
     private static int retreatStepsLeft;
+    private static int retreatStepsTaken;
     private static float retreatEndsAt;
     private static bool retreatPunctuated;
     private static float lateStepAt = -1f;
@@ -185,8 +188,6 @@ internal sealed partial class PresenceSymptom : Symptom
     internal static float DistanceTo(Vector3 point) => Vector3.Distance(point, position);
 
     internal static string LastNotes { get; private set; } = "";
-
-    private static bool Observed => Plugin.ShowPresence.Value;
 
     internal override string RunningState(PlayerControllerB player) => active ? DebugState(player) : "";
 
@@ -260,7 +261,7 @@ internal sealed partial class PresenceSymptom : Symptom
         nextWaveAt = Time.time + Random.Range(4.5f, 7.5f);
         nextRepath = 0f;
         nextGoalAt = 0f;
-        nextEnvCueAt = Time.time + Random.Range(3.5f, 6f);
+        nextEnvCueAt = Time.time + Random.Range(2.5f, 4.5f);
         pauseUntil = 0f;
         flankSide = Random.value < 0.5f ? 1f : -1f;
         hasGoal = false;
@@ -275,6 +276,7 @@ internal sealed partial class PresenceSymptom : Symptom
         lastAudioAt = -9999f;
         turnRetreats = 0;
         retreatStepsLeft = 0;
+        retreatStepsTaken = 0;
         retreatEndsAt = 0f;
         retreatPunctuated = false;
         lateStepAt = -1f;
@@ -319,6 +321,17 @@ internal sealed partial class PresenceSymptom : Symptom
             Vector3 delta = here - lastPlayerPosition;
             delta.y = 0f;
             float instant = delta.magnitude < 4f ? delta.magnitude / Time.deltaTime : playerSpeed;
+            if (delta.magnitude < 4f)
+            {
+                if (!player.isSprinting && instant > 1.8f && instant < 9f)
+                {
+                    observedWalkSpeed = Mathf.Clamp(Mathf.Lerp(observedWalkSpeed, instant, 1f - Mathf.Exp(-Time.deltaTime / 2f)), 3.8f, 8.0f);
+                }
+                else if (player.isSprinting && instant > 5.0f && instant < 18f)
+                {
+                    observedSprintSpeed = Mathf.Clamp(Mathf.Lerp(observedSprintSpeed, instant, 1f - Mathf.Exp(-Time.deltaTime / 1.5f)), 7.5f, 16.0f);
+                }
+            }
             playerSpeed = Mathf.Lerp(playerSpeed, instant, 1f - Mathf.Exp(-Time.deltaTime / 0.25f));
             if (instant >= recentPeakSpeed)
             {
@@ -348,6 +361,8 @@ internal sealed partial class PresenceSymptom : Symptom
         hasLastPosition = false;
         playerSpeed = 0f;
         recentPeakSpeed = 0f;
+        observedWalkSpeed = 4.6f;
+        observedSprintSpeed = 9.5f;
         endedAt = -9999f;
         cachedSeed = -1;
         cachedDoors = System.Array.Empty<DoorLock>();
@@ -425,8 +440,8 @@ internal sealed partial class PresenceSymptom : Symptom
             }
         }
 
-        // Turn toward it after hearing it: 3-5 retreating steps toward unseen cover (max 2 turns).
-        if (state == State.Active && !Observed && hasPlayedAudio && Time.time - lastAudioAt <= 3.0f
+        // Turn toward it after hearing it: 4-6 retreating steps toward unseen cover (max 2 turns).
+        if (state == State.Active && hasPlayedAudio && Time.time - lastAudioAt <= 3.0f
             && PhantomPlacement.AngleFromLook(player, position) < TurnAngle && distance < TurnMaxDistance)
         {
             if (turnRetreats < MaxTurnRetreats)
@@ -448,7 +463,7 @@ internal sealed partial class PresenceSymptom : Symptom
         }
 
         // Never freeze invisibly in open sight.
-        if (!Observed && Seen(player, distance))
+        if (Seen(player, distance))
         {
             BreakLosOrEnd(player, distance);
             return;
@@ -486,7 +501,7 @@ internal sealed partial class PresenceSymptom : Symptom
         // Periodic environmental & human foley cues while unseen.
         if (Time.time >= nextEnvCueAt)
         {
-            nextEnvCueAt = Time.time + Random.Range(4f, 7f);
+            nextEnvCueAt = Time.time + Random.Range(3.0f, 5.5f);
             TryEnvironmentOrFoley(player, distance);
         }
 
@@ -586,8 +601,9 @@ internal sealed partial class PresenceSymptom : Symptom
     {
         turnRetreats++;
         state = State.Retreat;
-        retreatStepsLeft = Random.Range(3, 6);
-        retreatEndsAt = Time.time + 2.2f;
+        retreatStepsLeft = Random.Range(4, 7);
+        retreatStepsTaken = 0;
+        retreatEndsAt = Time.time + 2.6f;
         retreatPunctuated = false;
         flankSide = -flankSide;
 
@@ -604,18 +620,19 @@ internal sealed partial class PresenceSymptom : Symptom
             {
                 away = -PhantomPlacement.LookDirection(player);
             }
-            goalPoint = position + away * 6f;
+            goalPoint = position + away * 10f;
             hasGoal = true;
             ComputePath(goalPoint);
         }
         PlaySingleStep(player, sprinting: true);
         retreatStepsLeft--;
+        retreatStepsTaken++;
         Note(Invariant($"retreating on turn ({turnRetreats}/{MaxTurnRetreats}, {distance:F1}m)"));
     }
 
     private static void RunRetreat(PlayerControllerB player, float distance)
     {
-        if (!retreatPunctuated && Time.time >= retreatEndsAt - 1.5f)
+        if (!retreatPunctuated && Time.time >= retreatEndsAt - 1.8f)
         {
             retreatPunctuated = true;
             if (Random.value < 0.55f)
@@ -628,8 +645,14 @@ internal sealed partial class PresenceSymptom : Symptom
         }
 
         MoveAlongPath(player, distance, walk: false, forceRetreat: true);
-        if (retreatStepsLeft <= 0 || Time.time >= retreatEndsAt || (distance > 10f && !Seen(player, distance)))
+        if (retreatStepsLeft <= 0 || Time.time >= retreatEndsAt
+            || (!Seen(player, distance) && retreatStepsTaken >= 2 && (distance > 8.5f || Vector3.Distance(position, goalPoint) <= 1.2f)))
         {
+            if (Seen(player, distance))
+            {
+                BreakLosOrEnd(player, distance);
+                return;
+            }
             if (personality == Personality.Cautious && turnRetreats >= MaxTurnRetreats && Random.value < 0.5f)
             {
                 BeginWithdraw("retreated off");
@@ -637,7 +660,7 @@ internal sealed partial class PresenceSymptom : Symptom
             }
             state = State.Active;
             hasGoal = false;
-            pauseUntil = Time.time + Random.Range(1.4f, 2.5f);
+            pauseUntil = Time.time + Random.Range(0.8f, 1.5f);
         }
     }
 
@@ -770,9 +793,14 @@ internal sealed partial class PresenceSymptom : Symptom
         return r < 0.10f ? Personality.Cautious : r < 0.45f ? Personality.Stalker : Personality.Surging;
     }
 
-    private static float PaceScale(PlayerControllerB player)
+    private static float WalkPace(PlayerControllerB player)
     {
-        return Mathf.Clamp(player.movementSpeed / 4.6f, 0.6f, 2.5f);
+        return Mathf.Clamp(Mathf.Max(player.movementSpeed, observedWalkSpeed), 3.8f, 8.0f);
+    }
+
+    private static float SprintPace(PlayerControllerB player)
+    {
+        return Mathf.Clamp(Mathf.Max(WalkPace(player) * 1.9f, observedSprintSpeed * 0.92f), 7.5f, 15.0f);
     }
 
     private static void BeginWithdraw(string why)
