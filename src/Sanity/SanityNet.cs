@@ -16,6 +16,7 @@ internal static class SanityNet
 
     private const string HelloChannel = "Lowlight.Sanity.Hello";
     private const string SpectateChannel = "Lowlight.Sanity.Spectate";
+    private const string RoundIdChannel = "Lowlight.Sanity.RoundId";
     private const float HelloRetrySeconds = 3f;
 
     private static NetworkManager? registeredManager;
@@ -24,8 +25,23 @@ internal static class SanityNet
     private static float nextHelloRetry;
     private static int helloRetries;
     private static bool warned;
+    private static uint currentRoundId;
+    private static bool wasOnMoon;
 
     internal static bool HostSupported => hostSupported;
+
+    internal static int PeerCount
+    {
+        get
+        {
+            NetworkManager? nm = NetworkManager.Singleton;
+            if (nm == null || !nm.IsListening)
+            {
+                return 0;
+            }
+            return nm.IsServer ? SupportedClients.Count : (hostSupported ? 1 : 0);
+        }
+    }
 
     internal static string DebugStatus
     {
@@ -66,6 +82,22 @@ internal static class SanityNet
             nextHelloRetry = Time.time + HelloRetrySeconds;
             SendHello(nm, NetworkManager.ServerClientId);
         }
+
+        if (nm.IsServer)
+        {
+            bool onMoon = SanityMeter.OnMoon;
+            if (onMoon && !wasOnMoon)
+            {
+                currentRoundId = GenerateRoundId();
+                DayStats.NoteRoundId(currentRoundId);
+                BroadcastRoundId(nm, currentRoundId);
+            }
+            else if (!onMoon && wasOnMoon)
+            {
+                currentRoundId = 0;
+            }
+            wasOnMoon = onMoon;
+        }
     }
 
     internal static bool HasDeadListeners()
@@ -79,8 +111,6 @@ internal static class SanityNet
         }
 
         PlayerControllerB? local = gnm.localPlayerController;
-        nm.OnClientStopped += OnNetworkStopped;
-        nm.OnServerStopped += OnNetworkStopped;
         if (nm.IsServer)
         {
             foreach (ulong cid in SupportedClients)
@@ -130,9 +160,7 @@ internal static class SanityNet
                 return;
             }
             byte localSlot = (byte)rawSlot;
-            nm.OnClientStopped += OnNetworkStopped;
-        nm.OnServerStopped += OnNetworkStopped;
-        if (nm.IsServer)
+            if (nm.IsServer)
             {
                 RelayFromHost(nm, NetworkManager.ServerClientId, localSlot, body, alwaysIfConnected);
             }
@@ -156,6 +184,7 @@ internal static class SanityNet
         registeredManager = nm;
         nm.CustomMessagingManager.RegisterNamedMessageHandler(HelloChannel, OnHello);
         nm.CustomMessagingManager.RegisterNamedMessageHandler(SpectateChannel, OnSpectate);
+        nm.CustomMessagingManager.RegisterNamedMessageHandler(RoundIdChannel, OnRoundId);
 
         nm.OnClientStopped += OnNetworkStopped;
         nm.OnServerStopped += OnNetworkStopped;
@@ -186,6 +215,7 @@ internal static class SanityNet
                 {
                     registeredManager.CustomMessagingManager.UnregisterNamedMessageHandler(HelloChannel);
                     registeredManager.CustomMessagingManager.UnregisterNamedMessageHandler(SpectateChannel);
+                    registeredManager.CustomMessagingManager.UnregisterNamedMessageHandler(RoundIdChannel);
                 }
             }
             catch (Exception)
@@ -198,6 +228,8 @@ internal static class SanityNet
         SupportedClients.Clear();
         helloRetries = 0;
         nextHelloRetry = 0f;
+        currentRoundId = 0;
+        wasOnMoon = false;
         SpectatorSync.ResetAll();
     }
 
@@ -241,15 +273,18 @@ internal static class SanityNet
             reader.ReadByteSafe(out byte version);
             if (version != ProtocolVersion)
             {
+                DayStats.NoteNetMismatch(senderClientId == NetworkManager.ServerClientId);
                 return;
             }
 
-            nm.OnClientStopped += OnNetworkStopped;
-        nm.OnServerStopped += OnNetworkStopped;
-        if (nm.IsServer)
+            if (nm.IsServer)
             {
                 SupportedClients.Add(senderClientId);
                 SendHello(nm, senderClientId);
+                if (currentRoundId != 0)
+                {
+                    SendRoundId(nm, senderClientId, currentRoundId);
+                }
             }
             else if (senderClientId == NetworkManager.ServerClientId)
             {
@@ -273,9 +308,7 @@ internal static class SanityNet
                 return;
             }
 
-            nm.OnClientStopped += OnNetworkStopped;
-        nm.OnServerStopped += OnNetworkStopped;
-        if (nm.IsServer)
+            if (nm.IsServer)
             {
                 if (!SupportedClients.Contains(senderClientId))
                 {
@@ -386,6 +419,72 @@ internal static class SanityNet
         }
         player = startOfRound.allPlayerScripts[slot];
         return player != null;
+    }
+
+    private static void OnRoundId(ulong senderClientId, FastBufferReader reader)
+    {
+        try
+        {
+            NetworkManager? nm = NetworkManager.Singleton;
+            if (nm == null || !nm.IsListening || nm.IsServer || senderClientId != NetworkManager.ServerClientId)
+            {
+                return;
+            }
+            reader.ReadValueSafe(out uint roundId, default(FastBufferWriter.ForPrimitives));
+            if (roundId != 0)
+            {
+                currentRoundId = roundId;
+                DayStats.NoteRoundId(roundId);
+            }
+        }
+        catch (Exception e)
+        {
+            WarnOnce(e);
+        }
+    }
+
+    private static uint GenerateRoundId()
+    {
+        uint low = (uint)UnityEngine.Random.Range(0, 65536);
+        uint high = (uint)UnityEngine.Random.Range(0, 65536);
+        uint id = (high << 16) | low;
+        return id == 0 ? 1u : id;
+    }
+
+    private static void BroadcastRoundId(NetworkManager nm, uint roundId)
+    {
+        if (nm.CustomMessagingManager == null || SupportedClients.Count == 0)
+        {
+            return;
+        }
+        using FastBufferWriter writer = new FastBufferWriter(4, Allocator.Temp);
+        writer.WriteValueSafe(roundId, default(FastBufferWriter.ForPrimitives));
+        foreach (ulong cid in SupportedClients)
+        {
+            if (cid == NetworkManager.ServerClientId)
+            {
+                continue;
+            }
+            nm.CustomMessagingManager.SendNamedMessage(RoundIdChannel, cid, writer, NetworkDelivery.ReliableSequenced);
+        }
+    }
+
+    private static void SendRoundId(NetworkManager nm, ulong targetClientId, uint roundId)
+    {
+        try
+        {
+            if (nm.CustomMessagingManager == null || targetClientId == NetworkManager.ServerClientId)
+            {
+                return;
+            }
+            using FastBufferWriter writer = new FastBufferWriter(4, Allocator.Temp);
+            writer.WriteValueSafe(roundId, default(FastBufferWriter.ForPrimitives));
+            nm.CustomMessagingManager.SendNamedMessage(RoundIdChannel, targetClientId, writer, NetworkDelivery.ReliableSequenced);
+        }
+        catch (Exception e)
+        {
+            WarnOnce(e);
+        }
     }
 
     private static void WarnOnce(Exception e)

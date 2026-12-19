@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using GameNetcodeStuff;
 using HarmonyLib;
 
@@ -8,6 +9,10 @@ namespace Sanity.Patches;
 [HarmonyPatch(typeof(PlayerControllerB))]
 internal static class PlayerControllerBPatch
 {
+    private static readonly Stopwatch FrameWatch = new Stopwatch();
+    private static bool wasDead;
+    private static bool wasOnMoon;
+    private static bool wasShipLeaving;
     // Phantom hit's flinch stays local: while it plays, the game's animation sync to other players waits a moment.
     [HarmonyPrefix]
     [HarmonyPatch("UpdatePlayerAnimationsToOtherClients")]
@@ -32,6 +37,8 @@ internal static class PlayerControllerBPatch
         {
             return;
         }
+
+        FrameWatch.Restart();
 
         try
         {
@@ -71,6 +78,34 @@ internal static class PlayerControllerBPatch
 
         try
         {
+            SymptomTracker.TickWatchdog(__instance);
+            bool dead = __instance.isPlayerDead;
+            bool onMoon = SanityMeter.OnMoon;
+            StartOfRound sor = StartOfRound.Instance;
+            bool shipLeaving = sor != null && sor.shipIsLeaving;
+            if (dead && !wasDead)
+            {
+                SymptomTracker.AuditCleanState(__instance, "death");
+            }
+            if (!onMoon && wasOnMoon)
+            {
+                SymptomTracker.AuditCleanState(__instance, "orbit");
+            }
+            if (shipLeaving && !wasShipLeaving)
+            {
+                SymptomTracker.AuditCleanState(__instance, "ship_leaving");
+            }
+            wasDead = dead;
+            wasOnMoon = onMoon;
+            wasShipLeaving = shipLeaving;
+        }
+        catch (Exception e)
+        {
+            Safety.Report("the symptom tracker", e);
+        }
+
+        try
+        {
             Telemetry.Tick(__instance);
         }
         catch (Exception e)
@@ -95,6 +130,18 @@ internal static class PlayerControllerBPatch
         {
             Safety.Report("spectator sync", e);
         }
+
+        try
+        {
+            StatsPanel.TryShowInOrbit(__instance);
+        }
+        catch (Exception e)
+        {
+            Safety.Report("the stats notice", e);
+        }
+
+        FrameWatch.Stop();
+        SymptomTracker.NoteHitchMs((float)FrameWatch.Elapsed.TotalMilliseconds);
     }
 
     [HarmonyPrefix]

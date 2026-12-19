@@ -159,7 +159,7 @@ Presence's finale) the crisis passes sooner and the director rests for 50 s.
 **Detected monsters & jumpiness:** spotting a monster (within 35 m in view), hearing one nearby, or suffering a
 real fear jump raises that monster's weight (`x2.5`, fading over ~3 minutes) for phantom sounds, hits and masks.
 Real danger (detection, fear, damage, nearby teammate death) also gives phantom sounds a soft jumpiness lift for a
-couple minutes. (Detected monsters boost weights for phantom sounds and hits.)
+couple minutes.
 
 ## Symptoms (`Symptoms/`)
 
@@ -209,16 +209,16 @@ wall muffling stay true.
   using the game's own hazard audio clips and respecting `PhantomLoudness`. Eligible whenever the current moon and
   interior's hazard spawn pool allows landmines or turrets at all (never checking whether real instances actually
   spawned today, so fakes cannot be used to infer real spawns), while staying clear of real active mines (8 m) and
-  turrets (15 m from you, 10 m from the placed alert).
+  turrets (15 m from you, 10 m from the placed alert), preferring mines (55-70%) when both are eligible.
   - **Landmine:** the step-on click right under your feet while walking into newly explored facility ground
     (when not looking down at the floor), followed by the angry windup beep when you step off the spot (even after
     a brief pause). Cancelled if you freeze on the spot for 1.5 s or look down at the empty floor before stepping
     off (never an explosion or damage).
-  - **Turret:** the lock-on alert chime placed out of line of sight behind or beside you (4.5-8.5 m at Disturbed,
-    3.5-6.5 m at Breaking) only in unexplored, not-recently-seen spots, audio-only with no fake detector light.
+  - **Turret:** the lock-on alert chime placed out of line of sight behind or beside you (3.5-7 m at Disturbed,
+    3-5.5 m at Breaking) only in unexplored, not-recently-seen spots, audio-only with no fake detector light.
 - **Phantom hit:** an attack sound behind you (1.5-2.5 m), then 0.15 s later that monster's own hit, with the damage it
-  really does in the game (hoarding bug 30, thumper 40, hygrodere 35, baboon hawk 20, snare flea, butler and giant
-  sapsucker 10, puma 7; a person, from the Presence, 20). Never plays while inside the ship or while another phantom
+  really does in the game (hoarding bug 30, thumper 40, baboon hawk 20, snare flea and giant sapsucker 10, puma 7;
+  a person, from the Presence, 20). Never plays while inside the ship or while another phantom
   sound is playing. One hit, never out of silence: on its own it needs its attack sound, and the Presence's comes right
   after its closing sprint behind you. Monsters that only kill don't fake hits.
   The game's own hit effects: HUD, damage sound, visor cracks, camera shake (big from 20 up), flinch, and a fear spike
@@ -235,10 +235,10 @@ wall muffling stay true.
   10:05 PM, the sky and light match, and the game's own music cue for a new part of the day plays. The fake clock keeps
   running at the game's own pace (it's always the real time plus a fixed jump). After 12 s the clock and sky slide
   back to the real time.
-  - When: at least 6 real minutes after landing on a normal-length day (scaling with day length up to a 10-minute
-    ceiling on long days), and after one unbroken visit inside of at least 3 real minutes (scaling down to a 2-minute
-    floor on shorter modded days; the visit can start earlier). At most once a day, 80% chance on an eligible exit
-    (scaled up to 1.5x by `ScareFrequency`).
+  - When: at least 6 real minutes after landing on a normal-length day (scaling with day length up to a 7.5-minute
+    ceiling on slow-clock modded days), and after one unbroken visit inside of at least 3 real minutes (scaling down to a 2-minute
+    floor on shorter modded days; the visit can start earlier), and never on frozen-clock moons. At most once a day, 80% chance on an eligible exit
+    (scaled up to 1.5x by `ScareFrequency`). Note that `Lost time` uses the shared pacing roll rather than a separate lottery.
   - It's applied as you go through the exit, so it's already night the moment you're outside; it never switches in
     front of you.
   - Never once the ship is leaving (an early-leave vote or the game's midnight warning): it won't trigger, and one
@@ -254,14 +254,15 @@ wall muffling stay true.
     contact with other players (no sight, proximity, walkie, or voice), shows the vanilla "vote cast for ship to leave
     early" warning; clears cleanly on teammate contact, stepping onto the ship, or after 90 s. Does not fake the
     terminal or ship monitor and never mutates real voting or departure state.
-- **The Presence:** an unseen person shadowing you for 15-28 s (210 s cooldown) with shifting personality waves
+- **The Presence:** an unseen person shadowing you inside the facility for 15-28 s (210 s cooldown, starts only when
+  no teammate is within 12 m) with shifting personality waves
   (Cautious, Stalker, Surging at Disturbed+): floor-accurate footsteps, dragging steps, gear/jump/flashlight foley,
   3D walkie clicks (when a walkie is carried in multiplayer), and audio at nearby unseen doors, entrances, unoccupied
   vents, steam valves, and localized powered-bulb flickers. Opens immediately (0.1-0.3 s), flanks around intersections,
   takes one step too late when you stop suddenly, matches your actual walking and sprinting pace, and retreats 4-6 brisk
   steps around cover when you turn toward it (up to twice per episode, never freezing invisibly in open view). At Breaking, finishes in a 3-beat climax (local
   flicker + closing sprint, then phantom hit or shove whiff, then phantom dread). Ends early if a teammate comes
-  within 8 m, you die, enter the ship, or change area.
+  within 8 m, you die, enter the ship, or leave the facility.
 
 ## Settings
 
@@ -307,7 +308,7 @@ is dead, a living player's hallucinations are relayed via the host strictly to d
   spectators, keeping dead-cam spectating seamless with vanilla.
 - **Fake hit:** the damage sound effect and a 3rd-person body flinch visible to spectators (never sent to living teammates).
 - **Lost time & fake ship warnings:** the evening sky/ambient lighting and time-of-day music cue when the watched teammate
-  steps outside, plus synchronized fake midnight / fake early vote warning dialogues and icons (yielding immediately to any
+  steps outside (synced per source slot with a brief exit-sync grace window), plus synchronized fake midnight / fake early vote warning dialogues and icons (yielding immediately to any
   real warning).
 - **Phantom walkie:** clicks, relayed footsteps/monster sounds, and death static keyed by walkie `NetworkObjectId`,
   working regardless of whether the walkie is held or pocketed via inventory mods.
@@ -330,8 +331,8 @@ all active spectator effects immediately. `SanityNet.cs` provides a reusable fou
 All of the mod's own files live in its own folder.
 
 **Anonymous stats** (`ShareAnonymousStats`, on by default): one small JSON packet per player per in-game day
-(`DayStats.cs`), sent in the background when the day ends (`StatsUploader.cs`) to a Google Apps Script that appends it
-as a row of a spreadsheet tab named after the mod version (`tools/stats-endpoint/Code.gs`).
+(`DayStats.cs`, `DayStats.Packet.cs`), sent in the background when the day ends (`StatsUploader.cs`) to a Google Apps
+Script that appends it as a row of a spreadsheet tab named after the mod version (`tools/stats-endpoint/Code.gs`).
 - The notice: a one-time box on the main menu (`StatsPanel.cs`: an orange border and text in the game's menu font)
   says so and offers Turn off. It shows once the menu is free (no loading screen or popup) and closes on a choice, on
   any menu button, when the menu moves on, or after 30 s. Nothing is sent until it has been on screen. Whether it was
@@ -340,18 +341,23 @@ as a row of a spreadsheet tab named after the mod version (`tools/stats-endpoint
   should hear about).
 - Sending: packets wait in `stats/queue/` if they can't be sent (turning sharing off deletes them); the last 10 sent
   are kept in `stats/sent/` for the player to read.
-- Contents, in short (`SchemaVersion = 2`): build and a per-launch random code; the day's context (moon, interior and
+- Contents, in short (`SchemaVersion = 4`): build and a per-launch random code; the day's context (moon, interior and
   weather with their source mod if modded, players, host or not, day length, how it ended), read once a second on
   the moon; time per tier and per place; trips inside (shared from `SanityMeter`); per-symptom counts (including
-  inside/outside/ship counts); reactions against control moments (controls split into inside/outside/ship/calm, plus
-  per-symptom places, including looking around or flinching within 1.5 s); each phantom sound's monster, selection origin (`detected` vs `pool`), pool size, recent-danger
-  jumpiness, place and ground (the floor under you, read when it plays) and each phantom hit's imitated monster and
-  damage; monsters on the moon; real scares, damage, death and revives; when the apparatus was pulled; loot; settings;
-  debug use; frame rate; a few watched mods, including the test tools Imperium and UnityExplorer (the day is still used,
-  but they can stop the clock or the spawns, which explains odd values). Structured numbers flow directly from
-  gameplay systems into `DayStats`. Never names, IDs, positions or times. The README lists
-  every field. `schema` changes whenever a field changes meaning; unknown values are "unknown" or -1, and a failure
-  in one part never stops the rest.
+  inside/outside/ship counts) and per-symptom eligibility ticks; a compact per-event timeline (`events`: timestamp, subtype, tier, place, distance,
+  sprint-hold wait, outcome, and linked reaction probe including turn speed, away/toward motion, gait, occlusion, and 30 s ship distance delta);
+  short failure reason counts (`fails`); pacing, Poisson roll expectation (`lambda_roll`), and quiet-gap metrics (`pacing`); opportunity roll summaries (`opp`) and `Breaking` spell outcomes (`breaking_spells`);
+  dead-player spectator sync counts (`spectate`: peer count, watched seconds, sent/received packet kinds, host-sync flag, protocol mismatch counts, ephemeral `round_id`); meter drain/recovery totals (`loot_halved`, `wasted_0`) and start/end clock fractions (`meter`);
+  average walk/sprint pace and powered walkie carry time (`pace`); reactions against control moments (controls split
+  into inside/outside/ship/calm, gait-stratified random controls in `gait_ctrl`, and vanilla-twin baselines `twin_fear` / `twin_ship_warn` / `twin_locked_door`; per-symptom places, looking around or flinching within 1.5 s, continuous peak rotation and approach-angle
+  deltas, interact `use`, turn speed, busy-state filtering, pre-window fear/damage confound
+  guards, and moving/not-sprinting conditional denominators); runtime QA health (`qa`: ghost-fire, stuck, contract, and teardown-leak counters plus frame hitch time); environment counts (`env`: interior lights, loaded plugins); each phantom sound's monster, selection origin
+  (`detected` vs `pool`), pool size, recent-danger jumpiness, place and ground and each phantom hit's imitated monster
+  and damage; monsters on the moon (with cataloged flag); real scares, damage, death and revives; opportunity roll
+  counts; when the apparatus was pulled; loot; settings; debug use; frame rate; a few watched mods, including the test
+  tools Imperium and UnityExplorer. Structured numbers flow directly from gameplay systems into `DayStats`. Never
+  names, IDs, positions or timestamps. The README lists every field. `schema` changes whenever a field changes meaning;
+  unknown values are "unknown" or -1, and a failure in one part never stops the rest.
 
 **Development log** (`Development/DetailedTestLog`, for playtesting; also switchable in the F7 menu's Tools tab): a
 detailed CSV per game launch in `telemetry/` inside the mod's folder. Players appear as P1, P2... The stats are

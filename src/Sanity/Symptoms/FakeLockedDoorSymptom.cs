@@ -49,7 +49,6 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
     private const int KeyItemId = 14;                  // the game's own check for "holding a key"
     private const float LockedHoldSeconds = 30f;       // what the game's LockDoor gives a locked door's trigger
     private const float DropLoudness = 1.5f;           // the 2D copy of the drop sound (a 3D copy plays at your feet)
-    private const float DoorListSeconds = 20f;         // how often the level's door list is refreshed
     private const float AfterSeconds = 60f;            // telemetry: did you open that door within a minute after?
 
     // Doors this player opened or closed recently (DoorLock.OpenOrCloseDoor, patched): a door you just used can't be
@@ -98,9 +97,17 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
     private static DoorLock? lastDoor;
     private static float lastEnded = -9999f;
 
-    // The level's doors, found once in a while.
+    // The level's doors, cached once per moon.
+    private static FakeLockedDoorSymptom? instance;
     private static DoorLock[] doors = System.Array.Empty<DoorLock>();
-    private static float doorsFoundAt = -9999f;
+    private static bool doorsScannedThisMoon;
+
+    internal FakeLockedDoorSymptom()
+    {
+        instance = this;
+    }
+
+    internal static bool IsShowingAny => ShownGroup.Count > 0;
 
     internal override string Name => "Locked door";
 
@@ -113,6 +120,8 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
     internal override float OpportunityChance => 0.16f;
 
     internal override float RecoverySeconds => 420f;
+
+    internal override float MaxActiveSeconds => 120f;
 
     internal override string Waits => "a closed door you look at";
 
@@ -165,6 +174,8 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
                 GroupOf(door, Group);
                 Show(door, Group, player);
                 float distance = Vector3.Distance(player.transform.position, door.transform.position);
+                LastSubtype = ShownGroup.Count > 1 ? "double" : "single";
+                LastDistance = distance;
                 Telemetry.Event("FAKE_DOOR", distance, Invariant(
                     $"{door.gameObject.name} {distance:F1}m shows \"{LockedText(player)}\"{(ShownGroup.Count > 1 ? " (double door)" : "")} holding {HeldName(player)}, {(touched != null ? "bumped into" : "looked at")}, {around} doors were pre-locked"));
                 CommitMoment(player);
@@ -284,7 +295,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
                     CheckedDoors[half] = Time.time;
                 }
             }
-            if (!RollMoment())
+            if (!RollMoment(isStaging: true))
             {
                 continue;
             }
@@ -401,7 +412,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         WasLocked.Clear();
         LastGroup.Clear();
         doors = System.Array.Empty<DoorLock>();
-        doorsFoundAt = -9999f;
+        doorsScannedThisMoon = false;
         lastDoor = null;
     }
 
@@ -761,6 +772,7 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         cursorOffSince = -1f;
         tries = 0;
         pickable = false;
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Visual);
         string text = LockedText(player);
         foreach (DoorLock half in ShownGroup)
         {
@@ -824,7 +836,22 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
         ShownGroup.Clear();
         lastEnded = Time.time;
         shownDoor = null;
+        if (instance != null)
+        {
+            SymptomTracker.EndReason endReason = ended == "died" ? SymptomTracker.EndReason.InterruptedDeath
+                : ended == "left the moon" ? SymptomTracker.EndReason.Teardown
+                : ended.Contains("looked away") ? SymptomTracker.EndReason.PlayerLooked
+                : ended.Contains("used a key") || ended.Contains("pick") || ended.Contains("fallback") ? SymptomTracker.EndReason.PlayerReacted
+                : SymptomTracker.EndReason.Completed;
+            SymptomTracker.End(instance, endReason);
+        }
         float lasted = Time.time - shownSince;
+        string shortOut = ended.Contains("fallback") ? "key_fallback"
+            : ended.Contains("used a key") ? "key"
+            : ended.Contains("pick") ? "picked"
+            : ended.Contains("looked away") ? "looked_away"
+            : "left";
+        DayStats.NoteEventOutcome("FakeLockedDoor", shortOut);
         Telemetry.Event("FAKE_DOOR_END", lasted, Invariant($"{ended} after {lasted:F1}s, use pressed {tries}x{(pickable ? ", pickable (lock-picking mod)" : "")}"));
     }
 
@@ -947,18 +974,22 @@ internal sealed class FakeLockedDoorSymptom : OpportunitySymptom
 
     private static DoorLock[] Doors()
     {
-        bool stale = Time.time - doorsFoundAt > DoorListSeconds;
-        if (!stale)
+        bool needScan = !doorsScannedThisMoon || doors.Length == 0;
+        if (!needScan)
         {
-            foreach (DoorLock door in doors)
+            for (int i = 0; i < doors.Length; i++)
             {
-                stale |= door == null;
+                if (doors[i] == null)
+                {
+                    needScan = true;
+                    break;
+                }
             }
         }
-        if (stale)
+        if (needScan)
         {
             doors = Object.FindObjectsOfType<DoorLock>();
-            doorsFoundAt = Time.time;
+            doorsScannedThisMoon = true;
         }
         return doors;
     }

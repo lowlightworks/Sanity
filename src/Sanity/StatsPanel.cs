@@ -1,4 +1,5 @@
 using System;
+using GameNetcodeStuff;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
@@ -28,6 +29,7 @@ internal static class StatsPanel
     private const float ButtonGap = 22f;
 
     private static GameObject? panel;
+    private static bool orbitAttempted;
 
     // Called when the main menu opens: builds the notice if it hasn't been seen yet (and sharing is on).
     internal static void Show(MenuManager menu)
@@ -44,6 +46,48 @@ internal static class StatsPanel
         catch (Exception e)
         {
             Plugin.Log.LogWarning($"Stats notice: couldn't build it ({e.GetType().Name}: {e.Message}). The setting still works from the config.");
+            Close();
+        }
+    }
+
+    // Called in orbit for players who joined directly via Steam invite and skipped the main menu.
+    internal static void TryShowInOrbit(PlayerControllerB player)
+    {
+        if (panel != null || orbitAttempted || !StatsUploader.Available || StatsUploader.NoticeSeen || !Plugin.ShareStats.Value)
+        {
+            return;
+        }
+        StartOfRound sor = StartOfRound.Instance;
+        if (sor == null || !sor.inShipPhase)
+        {
+            return;
+        }
+        if (player.inTerminalMenu || (player.quickMenuManager != null && player.quickMenuManager.isMenuOpen))
+        {
+            return;
+        }
+        HUDManager hud = HUDManager.Instance;
+        if (hud == null || hud.HUDContainer == null)
+        {
+            return;
+        }
+        TextMeshProUGUI? styleText = hud.weightCounter != null
+            ? hud.weightCounter
+            : hud.HUDContainer.GetComponentInChildren<TextMeshProUGUI>(true);
+        if (styleText == null)
+        {
+            return;
+        }
+
+        orbitAttempted = true;
+        try
+        {
+            NoticeLife life = BuildPanel(styleText, hud.HUDContainer.transform, styleText.color);
+            life.OrbitPlayer = player;
+        }
+        catch (Exception e)
+        {
+            Plugin.Log.LogWarning($"Stats notice: couldn't build in orbit ({e.GetType().Name}: {e.Message}). The setting still works from the config.");
             Close();
         }
     }
@@ -66,8 +110,22 @@ internal static class StatsPanel
         {
             return;
         }
-        Color accent = gameText.color;
 
+        NoticeLife life = BuildPanel(gameText, parent, gameText.color);
+        life.Menu = menu;
+
+        // Any of the menu's own buttons closes it (host, join, settings, quit...).
+        foreach (Button button in parent.root.GetComponentsInChildren<Button>(true))
+        {
+            if (panel != null && !button.transform.IsChildOf(panel.transform))
+            {
+                button.onClick.AddListener(Close);
+            }
+        }
+    }
+
+    private static NoticeLife BuildPanel(TextMeshProUGUI gameText, Transform parent, Color accent)
+    {
         panel = new GameObject("Sanity.StatsNotice", typeof(RectTransform), typeof(CanvasGroup));
         RectTransform rect = (RectTransform)panel.transform;
         rect.SetParent(parent, worldPositionStays: false);
@@ -77,7 +135,7 @@ internal static class StatsPanel
         rect.localScale = Vector3.one;
         rect.SetAsLastSibling();
 
-        // Hidden until the menu is free (NoticeLife shows it).
+        // Hidden until the menu/orbit is free (NoticeLife shows it).
         CanvasGroup group = panel.GetComponent<CanvasGroup>();
         group.alpha = 0f;
         group.interactable = false;
@@ -99,18 +157,9 @@ internal static class StatsPanel
         x += Button(gameText, accent, "[ Turn off ]", x, () => Choose(false)) + ButtonGap;
         Button(gameText, accent, "[ What's sent? ]", x, () => Application.OpenURL(FieldsUrl));
 
-        // Any of the menu's own buttons closes it (host, join, settings, quit...).
-        foreach (Button button in parent.root.GetComponentsInChildren<Button>(true))
-        {
-            if (!button.transform.IsChildOf(panel.transform))
-            {
-                button.onClick.AddListener(Close);
-            }
-        }
-
         NoticeLife life = panel.AddComponent<NoticeLife>();
-        life.Menu = menu;
         life.Group = group;
+        return life;
     }
 
     private static void Choose(bool share)
@@ -196,28 +245,41 @@ internal static class StatsPanel
         return width;
     }
 
-    // Shows the notice once the menu is free, counts it as seen, and closes it when the menu moves on or time is up.
+    // Shows the notice once the menu/orbit is free, counts it as seen, and closes it when the screen moves on or time is up.
     private sealed class NoticeLife : MonoBehaviour
     {
         internal MenuManager? Menu;
+        internal PlayerControllerB? OrbitPlayer;
         internal CanvasGroup? Group;
         private bool shown;
         private float shownFor;
 
         private void Update()
         {
-            if (Menu == null || Group == null)
+            if (Group == null || (Menu == null && OrbitPlayer == null))
             {
                 Close();
                 return;
             }
 
-            bool menuFree = Menu.menuButtons != null && Menu.menuButtons.activeInHierarchy
-                && (Menu.loadingScreen == null || !Menu.loadingScreen.activeInHierarchy)
-                && (Menu.menuNotification == null || !Menu.menuNotification.activeInHierarchy);
+            bool free;
+            if (Menu != null)
+            {
+                free = Menu.menuButtons != null && Menu.menuButtons.activeInHierarchy
+                    && (Menu.loadingScreen == null || !Menu.loadingScreen.activeInHierarchy)
+                    && (Menu.menuNotification == null || !Menu.menuNotification.activeInHierarchy);
+            }
+            else
+            {
+                StartOfRound sor = StartOfRound.Instance;
+                free = sor != null && sor.inShipPhase && OrbitPlayer != null
+                    && !OrbitPlayer.inTerminalMenu
+                    && (OrbitPlayer.quickMenuManager == null || !OrbitPlayer.quickMenuManager.isMenuOpen);
+            }
+
             if (!shown)
             {
-                if (menuFree)
+                if (free)
                 {
                     shown = true;
                     Group.alpha = 1f;
@@ -229,7 +291,7 @@ internal static class StatsPanel
             }
 
             shownFor += Time.unscaledDeltaTime;
-            if (!menuFree || shownFor >= ShowSeconds)
+            if (!free || shownFor >= ShowSeconds)
             {
                 Close();
             }

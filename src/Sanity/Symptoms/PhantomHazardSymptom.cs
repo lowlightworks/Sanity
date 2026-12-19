@@ -26,17 +26,17 @@ internal sealed class PhantomHazardSymptom : Symptom
     private const float RealMineGuardRadius = 8f;
     private const float RealTurretGuardRadius = 15f;
     private const float RealTurretPointGuardRadius = 10f;
-    private const float MineMinSpeed = 1.2f;
-    private const float MineStopSpeed = 0.8f;
+    private const float MineMinSpeed = 0.7f;
+    private const float MineStopSpeed = 0.5f;
     private const float MineTriggerRadius = 0.85f;
     private const float MineFreezeCancelSeconds = 1.5f;
     private const float MineSafetyTimeoutSeconds = 10f;
     private const float FloorLookDownDot = -0.55f;
     private const float SpotLookAngle = 38f;
-    private const float DisturbedTurretMin = 4.5f;
-    private const float DisturbedTurretMax = 8.5f;
-    private const float BreakingTurretMin = 3.5f;
-    private const float BreakingTurretMax = 6.5f;
+    private const float DisturbedTurretMin = 3.5f;
+    private const float DisturbedTurretMax = 7f;
+    private const float BreakingTurretMin = 3f;
+    private const float BreakingTurretMax = 5.5f;
     private const float TurretHeight = 1.4f;
     private const float TurretMinBehindAngle = 95f;
     private const int PlacementAttempts = 16;
@@ -50,7 +50,7 @@ internal sealed class PhantomHazardSymptom : Symptom
     private const float SightRayAngle = 22f;
     private const int MaxTrackedCells = 2048;
     private const float PoolRetrySeconds = 5f;
-    private const float LiveHazardCacheSeconds = 15f;
+    private const float LiveHazardCacheSeconds = 60f;
 
     // Moon/interior eligibility cache (one scan per day/interior; never inspects live instances).
     // On host/solo, RoundManager.SpawnMapObjects destroys all RandomMapObject spawners before the day starts, so
@@ -77,6 +77,7 @@ internal sealed class PhantomHazardSymptom : Symptom
     // Live hazard overlap guard cache (keeps fakes clear of real hazards without per-frame scene scans).
     private static Landmine[] liveMines = System.Array.Empty<Landmine>();
     private static Turret[] liveTurrets = System.Array.Empty<Turret>();
+    private static bool liveHazardsScannedThisMoon;
     private static float nextLiveScan;
 
     // Spatial exploration & recent-sight grid inside the facility (cleared each day in ResetDay).
@@ -101,6 +102,8 @@ internal sealed class PhantomHazardSymptom : Symptom
     internal override float BaseWeight => 0.9f;
 
     internal override float RecoverySeconds => 150f;
+
+    internal override float MaxActiveSeconds => 20f;
 
     internal override void Watch(PlayerControllerB player)
     {
@@ -170,10 +173,11 @@ internal sealed class PhantomHazardSymptom : Symptom
             return "no hazards: none in this moon/interior pool";
         }
 
-        EnsureLiveHazards();
-        bool mineReady = mineAllowed && IsWalkingOnGround(player) && IsFreshGround(player)
+        EnsureLiveHazards(allowRescan: false);
+        bool mineReady = mineAllowed && minePressClip != null && IsWalkingOnGround(player) && IsFreshGround(player)
             && !IsLookingDownAtFloor(player) && !NearRealMine(player.transform.position);
-        bool turretReady = turretAllowed && !NearRealTurret(player.transform.position, RealTurretGuardRadius);
+        bool turretReady = turretAllowed && turretDetectClip != null
+            && !NearRealTurret(player.transform.position, RealTurretGuardRadius) && HasTurretPlacement(player);
         if (mineReady || turretReady)
         {
             return "";
@@ -193,6 +197,10 @@ internal sealed class PhantomHazardSymptom : Symptom
             {
                 return "looking at floor";
             }
+        }
+        if (turretAllowed && !mineReady && !NearRealTurret(player.transform.position, RealTurretGuardRadius))
+        {
+            return "no spot for turret alert";
         }
         return "near real hazard";
     }
@@ -219,7 +227,7 @@ internal sealed class PhantomHazardSymptom : Symptom
         }
 
         EnsurePoolChecked(startOfRound.currentLevel, roundManager, startOfRound.randomMapSeed);
-        EnsureLiveHazards();
+        EnsureLiveHazards(allowRescan: true);
 
         bool allowAny = SanityDirector.ConditionsIgnored;
         AudioClip? mineClip = minePressClip;
@@ -252,12 +260,12 @@ internal sealed class PhantomHazardSymptom : Symptom
             return false;
         }
 
-        // Choose which hazard to try first; softly favor alternating so the same kind doesn't repeat twice in a row.
+        // Choose which hazard to try first; prefer Landmine when walking on fresh ground so mine/turret stay balanced.
         bool tryTurretFirst;
         if (canMine && canTurret)
         {
-            float turretChance = lastKind == KindTurret ? 0.3f : lastKind == KindLandmine ? 0.7f : 0.5f;
-            tryTurretFirst = Random.value < turretChance;
+            float mineChance = lastKind == KindLandmine ? 0.55f : 0.70f;
+            tryTurretFirst = Random.value >= mineChance;
         }
         else
         {
@@ -312,6 +320,10 @@ internal sealed class PhantomHazardSymptom : Symptom
         cachedMapSeed = 0;
         poolReady = false;
         nextPoolRetry = 0f;
+        liveMines = System.Array.Empty<Landmine>();
+        liveTurrets = System.Array.Empty<Turret>();
+        liveHazardsScannedThisMoon = false;
+        nextLiveScan = 0f;
         mineAllowed = false;
         turretAllowed = false;
         minePressClip = null;
@@ -410,7 +422,7 @@ internal sealed class PhantomHazardSymptom : Symptom
             LastFailure = "phantom audio slot busy";
             return false;
         }
-        if (!PhantomAudio.Run(PlayMineRoutine(player, pressClip, triggerClip, template, position, pitch, volume)))
+        if (!PhantomAudio.Run(PlayMineRoutine(this, player, pressClip, triggerClip, template, position, pitch, volume)))
         {
             PhantomAudio.Release();
             LastFailure = "nothing to run audio on";
@@ -419,14 +431,17 @@ internal sealed class PhantomHazardSymptom : Symptom
 
         lastKind = KindLandmine;
         LastSource = null;
+        LastSubtype = "mine";
+        LastDistance = 0f;
         Telemetry.Event("PHANTOM_HAZARD", smoothSpeed, Invariant($"landmine click while moving {smoothSpeed:F1}m/s"));
         return true;
     }
 
-    private static IEnumerator PlayMineRoutine(PlayerControllerB player, AudioClip pressClip, AudioClip? triggerClip,
+    private static IEnumerator PlayMineRoutine(PhantomHazardSymptom owner, PlayerControllerB player, AudioClip pressClip, AudioClip? triggerClip,
                                                AudioSource? template, Vector3 minePos, float pitch, float volume)
     {
         GameObject? host = null;
+        SymptomTracker.EndReason endReason = SymptomTracker.EndReason.Completed;
         try
         {
             AudioSource source = PhantomAudio.CreateSource("Sanity.PhantomHazard", template, minePos, louder: true);
@@ -450,6 +465,10 @@ internal sealed class PhantomHazardSymptom : Symptom
                 if (player == null || player.isPlayerDead || !SanityMeter.OnMoon || !player.isInsideFactory
                     || (startOfRound != null && startOfRound.shipIsLeaving))
                 {
+                    endReason = player == null || player.isPlayerDead ? SymptomTracker.EndReason.InterruptedDeath
+                        : !SanityMeter.OnMoon ? SymptomTracker.EndReason.Teardown
+                        : !player.isInsideFactory ? SymptomTracker.EndReason.InterruptedArea
+                        : SymptomTracker.EndReason.InterruptedShip;
                     yield break;
                 }
 
@@ -462,6 +481,7 @@ internal sealed class PhantomHazardSymptom : Symptom
                         triggerPlayed = true;
                         source.PlayOneShot(triggerClip, volume);
                         SpectatorSync.SendHazardSound(KindLandmineTrigger, minePos, pitch, 1f);
+                        DayStats.NoteEventOutcome("PhantomHazard", "beeped");
                         Telemetry.Event("PHANTOM_HAZARD_END", elapsed, Invariant($"landmine beeped after step-off ({elapsed:F2}s)"));
 
                         float triggerTail = triggerClip.length / Mathf.Max(0.1f, pitch) + 0.25f;
@@ -472,12 +492,16 @@ internal sealed class PhantomHazardSymptom : Symptom
                             if (player == null || player.isPlayerDead || !SanityMeter.OnMoon
                                 || (startOfRound != null && startOfRound.shipIsLeaving))
                             {
+                                endReason = player == null || player.isPlayerDead ? SymptomTracker.EndReason.InterruptedDeath
+                                    : !SanityMeter.OnMoon ? SymptomTracker.EndReason.Teardown
+                                    : SymptomTracker.EndReason.InterruptedShip;
                                 yield break;
                             }
                         }
                     }
                     else
                     {
+                        DayStats.NoteEventOutcome("PhantomHazard", "stepped_off");
                         Telemetry.Event("PHANTOM_HAZARD_END", elapsed, Invariant($"landmine stepped off ({elapsed:F2}s, no beep clip)"));
                     }
                     break;
@@ -486,6 +510,8 @@ internal sealed class PhantomHazardSymptom : Symptom
                 if (IsLookingAtSpot(player, minePos))
                 {
                     resolved = true;
+                    endReason = SymptomTracker.EndReason.PlayerLooked;
+                    DayStats.NoteEventOutcome("PhantomHazard", "looked_down");
                     Telemetry.Event("PHANTOM_HAZARD_END", elapsed, "landmine click only (looked down)");
                     break;
                 }
@@ -498,6 +524,8 @@ internal sealed class PhantomHazardSymptom : Symptom
                     if (frozenSeconds >= MineFreezeCancelSeconds)
                     {
                         resolved = true;
+                        endReason = SymptomTracker.EndReason.PlayerReacted;
+                        DayStats.NoteEventOutcome("PhantomHazard", "frozen");
                         Telemetry.Event("PHANTOM_HAZARD_END", elapsed, "landmine click only (frozen)");
                         break;
                     }
@@ -510,6 +538,8 @@ internal sealed class PhantomHazardSymptom : Symptom
 
             if (!resolved)
             {
+                endReason = SymptomTracker.EndReason.Timeout;
+                DayStats.NoteEventOutcome("PhantomHazard", "stayed");
                 Telemetry.Event("PHANTOM_HAZARD_END", elapsed, "landmine click only (stayed)");
             }
 
@@ -523,6 +553,9 @@ internal sealed class PhantomHazardSymptom : Symptom
                     if (player == null || player.isPlayerDead || !SanityMeter.OnMoon
                         || (startOfRound != null && startOfRound.shipIsLeaving))
                     {
+                        endReason = player == null || player.isPlayerDead ? SymptomTracker.EndReason.InterruptedDeath
+                            : !SanityMeter.OnMoon ? SymptomTracker.EndReason.Teardown
+                            : SymptomTracker.EndReason.InterruptedShip;
                         yield break;
                     }
                 }
@@ -535,6 +568,7 @@ internal sealed class PhantomHazardSymptom : Symptom
                 Object.Destroy(host);
             }
             PhantomAudio.Release();
+            SymptomTracker.End(owner, endReason);
         }
     }
 
@@ -583,7 +617,9 @@ internal sealed class PhantomHazardSymptom : Symptom
 
         lastKind = KindTurret;
         LastSource = point;
+        LastSubtype = "turret";
         float actualDist = PhantomPlacement.FlatDistance(origin, point);
+        LastDistance = actualDist;
         Telemetry.Event("PHANTOM_HAZARD", actualDist, Invariant($"turret alert {actualDist:F1}m {PhantomPlacement.Side(player, point)}"));
         return true;
     }
@@ -596,7 +632,7 @@ internal sealed class PhantomHazardSymptom : Symptom
             LastFailure = "phantom audio slot busy";
             return false;
         }
-        if (!PhantomAudio.Run(PlayHazardRoutine(player, hazardKind, clip, template, position, pitch, volume)))
+        if (!PhantomAudio.Run(PlayHazardRoutine(this, player, hazardKind, clip, template, position, pitch, volume)))
         {
             PhantomAudio.Release();
             LastFailure = "nothing to run audio on";
@@ -605,10 +641,11 @@ internal sealed class PhantomHazardSymptom : Symptom
         return true;
     }
 
-    private static IEnumerator PlayHazardRoutine(PlayerControllerB player, byte hazardKind, AudioClip clip,
+    private static IEnumerator PlayHazardRoutine(PhantomHazardSymptom owner, PlayerControllerB player, byte hazardKind, AudioClip clip,
                                                  AudioSource? template, Vector3 position, float pitch, float volume)
     {
         GameObject? host = null;
+        SymptomTracker.EndReason endReason = SymptomTracker.EndReason.Completed;
         try
         {
             AudioSource source = PhantomAudio.CreateSource("Sanity.PhantomHazard", template, position, louder: true);
@@ -625,6 +662,9 @@ internal sealed class PhantomHazardSymptom : Symptom
                 if (player == null || player.isPlayerDead || !SanityMeter.OnMoon
                     || (startOfRound != null && startOfRound.shipIsLeaving))
                 {
+                    endReason = player == null || player.isPlayerDead ? SymptomTracker.EndReason.InterruptedDeath
+                        : !SanityMeter.OnMoon ? SymptomTracker.EndReason.Teardown
+                        : SymptomTracker.EndReason.InterruptedShip;
                     yield break;
                 }
             }
@@ -636,6 +676,7 @@ internal sealed class PhantomHazardSymptom : Symptom
                 Object.Destroy(host);
             }
             PhantomAudio.Release();
+            SymptomTracker.End(owner, endReason);
         }
     }
 
@@ -975,12 +1016,34 @@ internal sealed class PhantomHazardSymptom : Symptom
 
     // ---- Overlap guard against real spawned hazards (never used for eligibility) ----
 
-    private static void EnsureLiveHazards()
+    private static bool HasTurretPlacement(PlayerControllerB player)
     {
-        if (Time.time < nextLiveScan)
+        Vector3 origin = player.transform.position;
+        Vector3 forward = PhantomPlacement.LookDirection(player);
+        for (int i = -1; i <= 1; i++)
+        {
+            Vector3 dir = Quaternion.AngleAxis(180f + i * 45f, Vector3.up) * forward;
+            if (!PhantomPlacement.TrySample(origin, origin + dir * 4.5f, 2f, 2.5f, out Vector3 floor))
+            {
+                continue;
+            }
+            Vector3 candidate = floor + Vector3.up * TurretHeight;
+            if (PhantomPlacement.AngleFromLook(player, candidate) >= TurretMinBehindAngle
+                && IsUnknownSpot(candidate) && !NearRealTurret(candidate, RealTurretPointGuardRadius))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void EnsureLiveHazards(bool allowRescan)
+    {
+        if (liveHazardsScannedThisMoon && (!allowRescan || Time.time < nextLiveScan))
         {
             return;
         }
+        liveHazardsScannedThisMoon = true;
         nextLiveScan = Time.time + LiveHazardCacheSeconds;
         liveMines = Object.FindObjectsOfType<Landmine>();
         liveTurrets = Object.FindObjectsOfType<Turret>();

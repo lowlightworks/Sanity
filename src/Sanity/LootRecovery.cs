@@ -322,7 +322,12 @@ internal static class LootRecovery
 
         // Soft daily limit: past it, loot pays half.
         float beforeLimit = Mathf.Max(0f, DailySoftLimit - GainedToday);
-        amount = amount <= beforeLimit ? amount : beforeLimit + (amount - beforeLimit) * 0.5f;
+        if (amount > beforeLimit)
+        {
+            float halved = (amount - beforeLimit) * 0.5f;
+            amount = beforeLimit + halved;
+            DayStats.NoteLootHalved(halved * Plugin.RecoveryMultiplier.Value);
+        }
         amount *= Plugin.RecoveryMultiplier.Value;
 
         float gained = SanityMeter.LootGain(amount);

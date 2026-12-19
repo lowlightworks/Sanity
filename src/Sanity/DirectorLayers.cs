@@ -111,7 +111,8 @@ internal static class Waves
 
     internal static void Tick(float dt)
     {
-        if (Random.value < dt / (High ? HighMeanSeconds : LowMeanSeconds))
+        float mean = High ? HighMeanSeconds : LowMeanSeconds;
+        if (Random.value < 1f - Mathf.Exp(-dt / mean))
         {
             High = !High;
         }

@@ -73,6 +73,8 @@ internal static class SanityMeter
     private const float TeammateDeathRadius = 5f;
     private const float TeammateDeathShipDrop = 5f;    // died further away while you were in the ship
     private const float TeammateDeathFarDrop = 2f;     // died anywhere else
+    private const float TeammateDeathWindowSeconds = 10f;
+    private const float TeammateDeathWindowCap = 25f;
     private const float FearJumpDrop = 5f;
     private const float FearJumpThreshold = 0.4f;      // the game's own "high fear" threshold
     private const float FearJumpCooldown = 8f;
@@ -150,6 +152,10 @@ internal static class SanityMeter
     private static float fearCooldown;
     private static bool dayStarted;              // the first frame of each day sets the lobby multiplier
     private static bool wasDeadMyself;           // last frame: was the local player dead (to spot a revive)
+    private static bool inBreakingSpell;
+    private static float breakingSpellSeconds;
+    private static float deathDropWindowStart = -9999f;
+    private static float deathDropInWindow;
 
     // Called once per frame for the local player.
     internal static void Tick(PlayerControllerB player)
@@ -226,6 +232,10 @@ internal static class SanityMeter
             PartOutside = 0f;
             ResetLocationTrackers();
             SanityReliefs.Reset();
+            inBreakingSpell = false;
+            breakingSpellSeconds = 0f;
+            deathDropWindowStart = -9999f;
+            deathDropInWindow = 0f;
             lastHealth = player.health;
             RecordDeadStates(startOfRound.allPlayerScripts);
             wasDeadMyself = player.isPlayerDead;
@@ -244,11 +254,24 @@ internal static class SanityMeter
         CheckDamage(player);
         CheckTeammateDeaths(player, startOfRound.allPlayerScripts);
 
+        SanityTier prevTier = Tier;
         Tier = UpdateTier(Tier, Value);
+        if (prevTier != SanityTier.Breaking && Tier == SanityTier.Breaking)
+        {
+            StartBreakingSpell();
+        }
+        else if (prevTier == SanityTier.Breaking && Tier != SanityTier.Breaking)
+        {
+            EndBreakingSpell("relief");
+        }
 
         // Dead: freeze where it was (and close any open inside trip for stats).
         if (player.isPlayerDead)
         {
+            if (inBreakingSpell)
+            {
+                EndBreakingSpell("death");
+            }
             if (trackingInsideTrip)
             {
                 LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
@@ -259,6 +282,12 @@ internal static class SanityMeter
             SanityReliefs.ResetProgress();
             Rate = 0f;
             return;
+        }
+
+        float dt = Time.deltaTime;
+        if (inBreakingSpell)
+        {
+            breakingSpellSeconds += dt;
         }
 
         Inside = player.isInsideFactory;
@@ -293,22 +322,47 @@ internal static class SanityMeter
         Rate = GetRate(Inside, InShip, NearTeammate, DoorsClosed, spiralSeconds, DayFraction, Fear, secondsInShip, Value);
         if (!Frozen)
         {
-            float next = Value + Rate * Time.deltaTime;
+            float next = Value + Rate * dt;
             // The ship is the only gain, and it never lifts you past its cap.
             if (Rate > 0f && Value <= ShipRecoveryCap)
             {
                 next = Mathf.Min(next, ShipRecoveryCap);
             }
+            if (next < 0f)
+            {
+                DayStats.NoteWastedDrain(-next);
+            }
 
             Value = Mathf.Clamp(next, 0f, 100f);
         }
 
-        // Ways back up outside the ship (regroup, breather, find), then the bounce out of a long Breaking spell.
-        SanityReliefs.Tick(player, Time.deltaTime);
+        prevTier = Tier;
         Tier = UpdateTier(Tier, Value);
-        if (SanityReliefs.AfterTier())
+        if (prevTier != SanityTier.Breaking && Tier == SanityTier.Breaking)
         {
+            StartBreakingSpell();
+        }
+        else if (prevTier == SanityTier.Breaking && Tier != SanityTier.Breaking)
+        {
+            EndBreakingSpell(InShip ? "ship" : "relief");
+        }
+
+        // Ways back up outside the ship (regroup, breather, find), then the bounce out of a long Breaking spell.
+        SanityReliefs.Tick(player, dt);
+        prevTier = Tier;
+        Tier = UpdateTier(Tier, Value);
+        if (prevTier == SanityTier.Breaking && Tier != SanityTier.Breaking)
+        {
+            EndBreakingSpell("relief");
+        }
+        if (SanityReliefs.AfterTier(dt))
+        {
+            prevTier = Tier;
             Tier = UpdateTier(Tier, Value);
+            if (prevTier == SanityTier.Breaking && Tier != SanityTier.Breaking)
+            {
+                EndBreakingSpell("bounce");
+            }
         }
     }
 
@@ -357,6 +411,10 @@ internal static class SanityMeter
     {
         Symptoms.PhantomHitSymptom.ClearLost();
         SanityReliefs.ResetProgress();
+        inBreakingSpell = false;
+        breakingSpellSeconds = 0f;
+        deathDropWindowStart = -9999f;
+        deathDropInWindow = 0f;
         if (!Frozen)
         {
             Value = RevivedSanity;
@@ -372,6 +430,7 @@ internal static class SanityMeter
         try
         {
             player.JumpToFearLevel(level);
+            SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Fear);
         }
         finally
         {
@@ -400,6 +459,15 @@ internal static class SanityMeter
 
         Value = Mathf.Clamp(value, 0f, 100f);
         Tier = UpdateTier(SanityTier.Calm, Value);
+        if (Tier == SanityTier.Breaking && !inBreakingSpell)
+        {
+            StartBreakingSpell();
+        }
+        else if (Tier != SanityTier.Breaking && inBreakingSpell)
+        {
+            inBreakingSpell = false;
+            breakingSpellSeconds = 0f;
+        }
         Telemetry.Event("DEBUG", Value, Invariant($"set sanity {Value:F0}"));
         return Invariant($"Sanity set to {Value:F0} ({Tier}).");
     }
@@ -455,6 +523,7 @@ internal static class SanityMeter
         }
 
         fearCooldown = FearJumpCooldown;
+        Reactions.OnVanillaTwin("twin_fear", player);
         Symptoms.PhantomSoundSymptom.NoteEcho(player);
         float lost = Drop(FearJumpDrop);
         Telemetry.Event("FEAR_JUMP", newFearLevel, jump + Invariant($" sanity -{lost:F1}"));
@@ -608,6 +677,10 @@ internal static class SanityMeter
     // Off a moon (orbit or disconnect): clear all active day state and record any open inside trip.
     private static void ResetMoonState(PlayerControllerB player, StartOfRound? startOfRound)
     {
+        if (inBreakingSpell)
+        {
+            EndBreakingSpell("day");
+        }
         if (trackingInsideTrip && CurrentInsideTripSeconds > 0f)
         {
             LastCompletedInsideTripSeconds = CurrentInsideTripSeconds;
@@ -648,6 +721,26 @@ internal static class SanityMeter
         }
         dayStarted = false;
         wasDeadMyself = player.isPlayerDead;
+        deathDropWindowStart = -9999f;
+        deathDropInWindow = 0f;
+    }
+
+    private static void StartBreakingSpell()
+    {
+        inBreakingSpell = true;
+        breakingSpellSeconds = 0f;
+    }
+
+    private static void EndBreakingSpell(string endReason)
+    {
+        if (!inBreakingSpell)
+        {
+            return;
+        }
+        inBreakingSpell = false;
+        float dur = breakingSpellSeconds;
+        breakingSpellSeconds = 0f;
+        DayStats.NoteBreakingSpell(dur, endReason);
     }
 
     // Off a moon or with the mod off: forget everything about where you've been.
@@ -742,21 +835,37 @@ internal static class SanityMeter
                 {
                     Telemetry.Event("TEAMMATE_DIED", distance, who);
                 }
-                else if (distance <= TeammateDeathRadius)
-                {
-                    Symptoms.PhantomSoundSymptom.NoteDanger();
-                    float lost = Drop(TeammateDeathDrop);
-                    Telemetry.Event("TEAMMATE_DIED_NEARBY", distance, who + Invariant($" sanity -{lost:F1}"));
-                }
-                else if (me.isInHangarShipRoom)
-                {
-                    float lost = Drop(TeammateDeathShipDrop);
-                    Telemetry.Event("TEAMMATE_DIED_SHIP", distance, who + Invariant($" sanity -{lost:F1}"));
-                }
                 else
                 {
-                    float lost = Drop(TeammateDeathFarDrop);
-                    Telemetry.Event("TEAMMATE_DIED", distance, who + Invariant($" sanity -{lost:F1}"));
+                    float rawDrop;
+                    string eventName;
+                    if (distance <= TeammateDeathRadius)
+                    {
+                        Symptoms.PhantomSoundSymptom.NoteDanger();
+                        rawDrop = TeammateDeathDrop;
+                        eventName = "TEAMMATE_DIED_NEARBY";
+                    }
+                    else if (me.isInHangarShipRoom)
+                    {
+                        rawDrop = TeammateDeathShipDrop;
+                        eventName = "TEAMMATE_DIED_SHIP";
+                    }
+                    else
+                    {
+                        rawDrop = TeammateDeathFarDrop;
+                        eventName = "TEAMMATE_DIED";
+                    }
+
+                    if (Time.time - deathDropWindowStart > TeammateDeathWindowSeconds)
+                    {
+                        deathDropWindowStart = Time.time;
+                        deathDropInWindow = 0f;
+                    }
+                    float allowed = Mathf.Max(0f, TeammateDeathWindowCap - deathDropInWindow);
+                    float capped = Mathf.Min(rawDrop, allowed);
+                    deathDropInWindow += capped;
+                    float lost = capped > 0f ? Drop(capped) : 0f;
+                    Telemetry.Event(eventName, distance, who + Invariant($" sanity -{lost:F1}"));
                 }
             }
 
@@ -808,7 +917,17 @@ internal static class SanityMeter
         }
 
         float before = Value;
-        Value = Mathf.Clamp(Value - amount * Plugin.DrainMultiplier.Value, 0f, 100f);
-        return before - Value;
+        float rawNext = before - amount * Plugin.DrainMultiplier.Value;
+        if (rawNext < 0f)
+        {
+            DayStats.NoteWastedDrain(-rawNext);
+        }
+        Value = Mathf.Clamp(rawNext, 0f, 100f);
+        float lost = before - Value;
+        if (lost > 0f)
+        {
+            DayStats.NoteInstantDrain(lost);
+        }
+        return lost;
     }
 }

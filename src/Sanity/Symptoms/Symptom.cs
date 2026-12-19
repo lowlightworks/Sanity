@@ -41,6 +41,11 @@ internal abstract class Symptom
     // their own discrete player moment and claim a turn through the director's shared pacing clock.
     internal virtual bool IsOpportunity => false;
 
+    // Declarative QA metadata for SymptomTracker watchdogs and contract checks.
+    internal virtual float MaxActiveSeconds => 30f;
+    internal virtual bool AllowInShip => false;
+    internal virtual bool InstantEffect => false;
+
     // Why this symptom can't play right now, for this player. "" means it can.
     // Otherwise a short reason that starts with its kind, e.g. "fear: 0.15 (needs below 0.1)" or "not inside".
     // The part before the colon is the kind: telemetry adds up time per kind, the debug menu shows the whole text.
@@ -60,6 +65,10 @@ internal abstract class Symptom
     // Where the last play came from, if it had a place (a phantom sound, steps, the presence): telemetry's reaction
     // probes check whether you turned toward it. Set by the symptom, read and cleared by the director.
     internal Vector3? LastSource;
+
+    // Optional subtype label and explicit trigger distance (meters) for anonymous stats; read and cleared by the director.
+    internal string LastSubtype = "";
+    internal float LastDistance = -1f;
 
     // Called every frame on a moon (alive or dead, any tier), before any roll, for symptoms that need to watch
     // something over time (e.g. the path you walked). Must be cheap and must never play anything by itself.

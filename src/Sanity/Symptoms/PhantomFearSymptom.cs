@@ -32,6 +32,12 @@ internal class PhantomFearSymptom : Symptom
     // A big effect, so it should be rare.
     internal override float RecoverySeconds => 240f;
 
+    internal override bool InstantEffect => true;
+
+    internal override bool AllowInShip => true;
+
+    internal override float MaxActiveSeconds => 5f;
+
     // How high the spike goes.
     protected virtual float Peak => 0.6f;
 

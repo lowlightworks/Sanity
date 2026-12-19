@@ -67,11 +67,12 @@ internal sealed class PhantomSoundSymptom : Symptom
     // without killing outright (MonsterSoundCatalog.Attackers) and fits here (this moon's spawn lists, inside/outside,
     // weighted like a phantom sound; a monster only on the night list, not alive, passes the same time-of-day odds).
     internal static bool PlayCloseOneShot(PlayerControllerB player, float minDistance, float maxDistance, out string what,
-                                          out EnemyAI? attacker, out string monster, MonsterFilter? allow = null)
+                                          out EnemyAI? attacker, out string monster, out Vector3 sourcePos, MonsterFilter? allow = null)
     {
         what = "none";
         attacker = null;
         monster = "";
+        sourcePos = Vector3.zero;
         PhantomSoundSymptom? self = instance;
         StartOfRound startOfRound = StartOfRound.Instance;
         if (self == null || startOfRound == null || startOfRound.currentLevel == null || RoundManager.Instance == null
@@ -130,6 +131,7 @@ internal sealed class PhantomSoundSymptom : Symptom
             what = Invariant($"{chosen.Entry.Name} {sound.Name} {distance:F1}m {PhantomPlacement.Side(player, point)}");
             attacker = chosen.Example;
             monster = chosen.Entry.Name;
+            sourcePos = point;
             return true;
         }
         return false;
@@ -150,6 +152,8 @@ internal sealed class PhantomSoundSymptom : Symptom
     internal override float WeightAt(SanityTier tier) => BaseWeight * currentBelievability;
 
     internal override float RecoverySeconds => 125f;
+
+    internal override float MaxActiveSeconds => 45f;
 
     internal override void Watch(PlayerControllerB player)
     {
@@ -339,7 +343,7 @@ internal sealed class PhantomSoundSymptom : Symptom
             return false;
         }
 
-        if (!PhantomAudio.Play(player, sound, clips, template, positions))
+        if (!PhantomAudio.Play(player, sound, clips, template, positions, reason => SymptomTracker.End(this, reason)))
         {
             LastFailure = "a phantom sound is already playing";
             return false;
@@ -359,6 +363,8 @@ internal sealed class PhantomSoundSymptom : Symptom
         float jumpy = Mathf.Exp(-Mathf.Max(0f, Time.time - lastDangerAt) / JumpinessDecaySeconds);
         DayStats.NoteSound(chosen.Example, chosen.Entry.Name, player, statsOrigin, candidates.Count, jumpy);
         LastSource = positions[0];
+        LastSubtype = Invariant($"{chosen.Entry.Name}:{statsOrigin}");
+        LastDistance = distance;
         return true;
     }
 

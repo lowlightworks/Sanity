@@ -85,6 +85,10 @@ internal sealed class PhantomWalkieSymptom : Symptom
 
     internal override float RecoverySeconds => 150f;
 
+    internal override bool AllowInShip => true;
+
+    internal override float MaxActiveSeconds => 15f;
+
     internal override string CantPlayReason(PlayerControllerB player)
     {
         StartOfRound startOfRound = StartOfRound.Instance;
@@ -188,7 +192,7 @@ internal sealed class PhantomWalkieSymptom : Symptom
         }
 
         playing = true;
-        if (!PhantomAudio.Run(Transmit(player, walkie, sender, content, sound, clips)))
+        if (!PhantomAudio.Run(Transmit(this, player, walkie, sender, content, sound, clips)))
         {
             playing = false;
             LastFailure = "nothing to run it on";
@@ -196,6 +200,15 @@ internal sealed class PhantomWalkieSymptom : Symptom
         }
 
         float distance = Vector3.Distance(player.transform.position, sender.transform.position);
+        LastSubtype = content switch
+        {
+            Content.Nothing => "silence",
+            Content.Steps => "faint_steps",
+            Content.Faint => "faint_monster",
+            Content.Close => "close_monster",
+            _ => "death_static",
+        };
+        LastDistance = distance;
         string what = content switch
         {
             Content.Nothing => "click",
@@ -212,12 +225,13 @@ internal sealed class PhantomWalkieSymptom : Symptom
 
     internal override void ResetDay()
     {
+        playing = false;
         deathStaticUsedToday = false;
     }
 
     // ---- Playing ----
 
-    private static IEnumerator Transmit(PlayerControllerB player, WalkieTalkie walkie, PlayerControllerB sender,
+    private static IEnumerator Transmit(PhantomWalkieSymptom owner, PlayerControllerB player, WalkieTalkie walkie, PlayerControllerB sender,
                                         Content content, MonsterSound? sound, AudioClip[]? clips)
     {
         string ended = "";
@@ -369,6 +383,13 @@ internal sealed class PhantomWalkieSymptom : Symptom
                 }
             }
             playing = false;
+            SymptomTracker.EndReason endReason = ended == "died" ? SymptomTracker.EndReason.InterruptedDeath
+                : ended == "left the moon" ? SymptomTracker.EndReason.Teardown
+                : ended == "you pressed your walkie" ? SymptomTracker.EndReason.PlayerReacted
+                : ended == "someone really transmitted" ? SymptomTracker.EndReason.InterruptedRealEvent
+                : ended == "finished" ? SymptomTracker.EndReason.Completed
+                : SymptomTracker.EndReason.InterruptedArea;
+            SymptomTracker.End(owner, endReason);
             float lasted = Time.time - started;
             Telemetry.Event("PHANTOM_WALKIE_END", lasted, Invariant($"{ended}{(clickedOff ? "" : " (no release click)")} after {lasted:F1}s"));
         }
@@ -438,6 +459,7 @@ internal sealed class PhantomWalkieSymptom : Symptom
         float volume = Random.Range(ClickMinVolume, ClickMaxVolume);
         walkie.thisAudio.pitch = pitch;
         walkie.thisAudio.PlayOneShot(clip, volume);
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Audio);
         if (walkie.NetworkObject != null)
         {
             SpectatorSync.SendWalkieClick(walkie.NetworkObjectId, isStart, clipIndex, pitch, volume);

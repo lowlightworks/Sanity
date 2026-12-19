@@ -78,6 +78,8 @@ internal static class SprintHold
         }
         SanityTier tier = SanityMeter.Tier;
         waiting.LastFailure = "";
+        waiting.LastSubtype = "";
+        waiting.LastDistance = -1f;
         if (!waiting.TryPlay(player, tier))
         {
             holding = waiting.LastFailure;

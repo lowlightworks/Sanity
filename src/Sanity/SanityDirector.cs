@@ -152,6 +152,7 @@ internal static class SanityDirector
             DayMood.Reset();
             Waves.Reset();
             SprintHold.Reset();
+            SymptomTracker.ResetDay();
             foreach (Symptom symptom in AllSymptoms)
             {
                 symptom.SecondsSincePlayed = 9999f;
@@ -218,9 +219,14 @@ internal static class SanityDirector
         ComputePacing(frequency, out float depth, out float dip, out float tension);
         ChancePerSecond = MaxChancePerSecond * depth * dip * tension * Waves.Multiplier * DayMood.Rate * frequency * ship;
 
-        if (!Paused && Random.value < ChancePerSecond * dt)
+        if (!Paused && ChancePerSecond > 0f)
         {
-            TryPlay(player, forced: false);
+            float pFrame = Mathf.Clamp01(1f - Mathf.Exp(-ChancePerSecond * dt));
+            DayStats.NoteRollCompensator(pFrame);
+            if (Random.value < pFrame)
+            {
+                TryPlay(player, forced: false);
+            }
         }
     }
 
@@ -261,6 +267,10 @@ internal static class SanityDirector
                 if (reason.Length == 0)
                 {
                     Eligible.Add(symptom);
+                    if (!forced)
+                    {
+                        DayStats.NoteSymptomEligible(symptom.ConfigKey);
+                    }
                     float weight = Weight(symptom, tier);
                     totalWeight += weight;
                     RollText.Append(Invariant($" {symptom.ConfigKey}=w{weight:0.##}")).Append(HeldForSprint.Contains(symptom) ? "(sprint)" : "");
@@ -319,6 +329,10 @@ internal static class SanityDirector
             }
 
             RollText.Append(" -> ").Append(played);
+            if (!forced)
+            {
+                DayStats.NoteRoll(Eligible.Count, played != "none");
+            }
             Telemetry.Event("ROLL", ChancePerSecond, RollText.ToString());
 
             // Nothing could play: no bookkeeping, so tension keeps building.
@@ -443,12 +457,21 @@ internal static class SanityDirector
     private static bool PlayChosen(PlayerControllerB player, Symptom symptom, SanityTier tier, string source)
     {
         symptom.LastFailure = "";
+        symptom.LastSubtype = "";
+        symptom.LastDistance = -1f;
         string via = source.Length == 0 ? "" : $" ({source})";
         if (!symptom.TryPlay(player, tier))
         {
-            DayStats.NoteSymptomFailed(symptom.ConfigKey, source.Length > 0);
+            DayStats.NoteSymptomFailed(symptom.ConfigKey, source.Length > 0, symptom.LastFailure);
             Telemetry.Event("SYMPTOM_FAILED", (int)tier, $"{symptom.Name}{via}: {symptom.LastFailure}");
             return false;
+        }
+
+        bool forced = source.Length > 0;
+        SymptomTracker.Begin(symptom, player, forced);
+        if (symptom.InstantEffect)
+        {
+            SymptomTracker.End(symptom, SymptomTracker.EndReason.Completed);
         }
 
         symptom.SecondsSincePlayed = 0f;
@@ -456,7 +479,8 @@ internal static class SanityDirector
         quietSeconds = 0f;
         LastSymptom = symptom.Name;
         SecondsSinceVisible = 0f;
-        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), source.Length > 0);
+        float dist = EventDistance(player, symptom);
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), source.Length > 0, symptom.LastSubtype, dist, 0f);
         Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via);
         Probe(symptom);
         return true;
@@ -495,6 +519,17 @@ internal static class SanityDirector
     {
         Reactions.OnSymptom(symptom, symptom.LastSource);
         symptom.LastSource = null;
+        symptom.LastSubtype = "";
+        symptom.LastDistance = -1f;
+    }
+
+    private static float EventDistance(PlayerControllerB player, Symptom symptom)
+    {
+        if (symptom.LastDistance >= 0f)
+        {
+            return symptom.LastDistance;
+        }
+        return symptom.LastSource.HasValue ? Vector3.Distance(player.transform.position, symptom.LastSource.Value) : -1f;
     }
 
     // A symptom's weight in today's lottery: its base weight, tilted by the day's mood for its family.
@@ -521,6 +556,7 @@ internal static class SanityDirector
     internal static void Peak(string why)
     {
         SanityReliefs.NotePeak();
+        DayStats.NotePeak();
         Relax(PeakRelaxSeconds, "peak: " + why);
     }
 
@@ -531,7 +567,14 @@ internal static class SanityDirector
         SecondsSinceLast = 0f;
         SecondsSinceVisible = 0f;
         LastSymptom = symptom.Name;
-        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, forced: false);
+        PlayerControllerB? local = PlayerUtil.LocalPlayer();
+        SymptomTracker.Begin(symptom, local, forced: false);
+        if (symptom.InstantEffect)
+        {
+            SymptomTracker.End(symptom, SymptomTracker.EndReason.Completed);
+        }
+        float dist = local != null ? EventDistance(local, symptom) : symptom.LastDistance;
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.Place, forced: false, symptom.LastSubtype, dist, waited);
         Telemetry.Event("SYMPTOM", (int)tier, Invariant($"{symptom.Name} (armed {waited:F0} s before)") + extra);
         Probe(symptom);
     }
@@ -560,7 +603,7 @@ internal static class SanityDirector
         return SecondsSinceVisible >= symptom.MinGapSeconds;
     }
 
-    internal static bool RollOpportunity(OpportunitySymptom symptom, float baseChance, bool usesPacing)
+    internal static bool RollOpportunity(OpportunitySymptom symptom, float baseChance, bool usesPacing, bool isStaging = false)
     {
         if (symptom.DebugPending)
         {
@@ -571,16 +614,35 @@ internal static class SanityDirector
         {
             return false;
         }
+        string shortKey = symptom is LostTimeSymptom ? "lt"
+            : symptom is VanishingItemSymptom ? "vi"
+            : symptom is FakeLockedDoorSymptom ? "ld"
+            : symptom.ConfigKey;
+        float p;
         if (!usesPacing)
         {
-            return Random.value < Mathf.Clamp01(baseChance * Mathf.Min(frequency, 1.5f));
+            p = Mathf.Clamp01(baseChance * Mathf.Min(frequency, 1.5f));
+        }
+        else
+        {
+            ComputePacing(frequency, out float depth, out float dip, out float tension);
+            float recovery = IgnoreGapsNatural ? 1f : symptom.Recovery;
+            float ship = SanityMeter.InShip ? ShipRateMultiplier : 1f;
+            float chance = baseChance * recovery * depth * dip * tension * Waves.Multiplier * DayMood.Tilt(symptom.Family) * frequency * ship;
+            p = Mathf.Clamp01(chance);
         }
 
-        ComputePacing(frequency, out float depth, out float dip, out float tension);
-        float recovery = IgnoreGapsNatural ? 1f : symptom.Recovery;
-        float ship = SanityMeter.InShip ? ShipRateMultiplier : 1f;
-        float chance = baseChance * recovery * depth * dip * tension * Waves.Multiplier * DayMood.Tilt(symptom.Family) * frequency * ship;
-        return Random.value < Mathf.Clamp01(chance);
+        if (!isStaging)
+        {
+            DayStats.NoteSymptomDrawn(symptom.ConfigKey);
+        }
+        bool ok = Random.value < p;
+        DayStats.NoteOpportunityRoll(shortKey, p, ok, isStaging);
+        if (!ok && !isStaging)
+        {
+            DayStats.NoteSymptomRejected(symptom.ConfigKey, forced: false);
+        }
+        return ok;
     }
 
     private static void ComputePacing(float frequency, out float depth, out float dip, out float tension)
@@ -595,13 +657,19 @@ internal static class SanityDirector
 
     internal static void NoteOpportunityFired(PlayerControllerB player, OpportunitySymptom symptom, SanityTier tier, bool forced, string extra = "")
     {
+        SymptomTracker.Begin(symptom, player, forced);
+        if (symptom.InstantEffect)
+        {
+            SymptomTracker.End(symptom, SymptomTracker.EndReason.Completed);
+        }
         symptom.SecondsSincePlayed = 0f;
         SecondsSinceLast = 0f;
         SecondsSinceVisible = 0f;
         quietSeconds = 0f;
         LastSymptom = symptom.Name;
         string via = forced ? " (debug menu)" : "";
-        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), forced);
+        float dist = EventDistance(player, symptom);
+        DayStats.NoteSymptomPlayed(symptom.ConfigKey, tier, SanityMeter.PlaceOf(player), forced, symptom.LastSubtype, dist, 0f);
         Telemetry.Event("SYMPTOM", (int)tier, symptom.Name + via + extra);
         Probe(symptom);
     }

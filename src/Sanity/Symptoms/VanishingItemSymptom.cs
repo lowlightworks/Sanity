@@ -72,6 +72,15 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
     private GameObject? scanNode;
     private int reshown;           // times the item's own code (or a mod) switched a hidden part back on
 
+    private static VanishingItemSymptom? instance;
+
+    internal VanishingItemSymptom()
+    {
+        instance = this;
+    }
+
+    internal static bool IsShowingAny => instance != null && instance.hiding;
+
     internal override string Name => "Vanishing item";
 
     internal override string ConfigKey => "VanishingItem";
@@ -83,6 +92,8 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
     internal override float OpportunityChance => 0.055f;
 
     internal override float RecoverySeconds => 420f;
+
+    internal override float MaxActiveSeconds => 200f;
 
     internal override string Waits => "an item in reach you look at";
 
@@ -168,6 +179,8 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         Hide(looked, bounds);
         lastLooked = null;
         string what = looked.itemProperties != null ? looked.itemProperties.itemName : looked.gameObject.name;
+        LastSubtype = "scrap";
+        LastDistance = reachDistance;
         Telemetry.Event("VANISH", looked.scrapValue, Invariant(
             $"{what} value {looked.scrapValue} at {reachDistance:F1}m (reach {player.grabDistance:F1}m + {Lead:F0}m) {how} {(player.isInsideFactory ? "inside" : "outside")} (standalone)"));
         CommitMoment(player);
@@ -499,6 +512,7 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
     {
         hiding = true;
         hidden = item;
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Visual);
         grabTries = 0;
         scans = 0;
         hiddenAt = item.transform.position;
@@ -628,7 +642,19 @@ internal sealed class VanishingItemSymptom : OpportunitySymptom
         scanNode = null;
         hidden = null;
         hiding = false;
+        SymptomTracker.EndReason endReason = ended == "died" ? SymptomTracker.EndReason.InterruptedDeath
+            : ended == "left the moon" ? SymptomTracker.EndReason.Teardown
+            : ended == "entered the ship" ? SymptomTracker.EndReason.InterruptedShip
+            : ended == "timed out" ? SymptomTracker.EndReason.Timeout
+            : ended == "looked away" ? SymptomTracker.EndReason.PlayerLooked
+            : ended == "picked up by someone" || ended == "moved" || ended == "item gone" ? SymptomTracker.EndReason.InterruptedRealEvent
+            : SymptomTracker.EndReason.Completed;
+        SymptomTracker.End(this, endReason);
         float lasted = Time.time - hiddenSince;
+        string shortOut = ended.Contains("looked") ? "looked_away"
+            : ended.Contains("stepped") || ended.Contains("back") || ended.Contains("far") ? "stepped_back"
+            : "ended";
+        DayStats.NoteEventOutcome("VanishingItem", shortOut);
         Telemetry.Event("VANISH_END", lasted, Invariant($"{ended} after {lasted:F1}s, grab pressed {grabTries}x, scanned {scans}x, hid {partsHidden}, parts switched back on by the item {reshown}x"));
     }
 }

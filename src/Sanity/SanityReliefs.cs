@@ -22,6 +22,7 @@ internal static class SanityReliefs
     private const float RegroupAloneSeconds = 60f;      // for 3 players; x 2/(n-1) for other lobbies
     private const float RegroupAloneMin = 25f;
     private const float RegroupAloneMax = 180f;
+    private const float RegroupCooldownSeconds = 45f;
     private const float BreatherRelief = 10f;
     private const float BreatherInsideSeconds = 120f;
     private const float FindRelief = 2f;
@@ -58,6 +59,7 @@ internal static class SanityReliefs
     private static bool wasInside;
     private static float breakingSeconds;
     private static float resilienceLeft;
+    private static float lastRegroup = -9999f;
     private static float lastFind = -9999f;
     private static readonly HashSet<GrabbableObject> FoundToday = new HashSet<GrabbableObject>();
     private static readonly HashSet<GrabbableObject> HeldBefore = new HashSet<GrabbableObject>();
@@ -79,6 +81,7 @@ internal static class SanityReliefs
     internal static void Reset()
     {
         ResetProgress();
+        lastRegroup = -9999f;
         lastFind = -9999f;
         FoundToday.Clear();
         HeldBefore.Clear();
@@ -97,11 +100,12 @@ internal static class SanityReliefs
         // Regroup: company starts after a long enough spell alone (the ship resets the spell: it's its own relief).
         bool company = SanityMeter.NearTeammate;
         bool ship = SanityMeter.InShip;
-        if (company && !wasCompany && SanityMeter.Value < SanityMeter.CalmLine)
+        if (company && !wasCompany && SanityMeter.Value < SanityMeter.CalmLine && Time.time - lastRegroup >= RegroupCooldownSeconds)
         {
             float need = RegroupNeed(SanityMeter.PlayersAtStart);
             if (aloneSeconds >= need)
             {
+                lastRegroup = Time.time;
                 float gain = RegroupRelief * Mathf.Min(RegroupReliefMaxFactor, aloneSeconds / need);
                 float got = SanityMeter.Relief(gain);
                 RegroupsToday++;
@@ -127,9 +131,9 @@ internal static class SanityReliefs
     }
 
     // Called after the tier is worked out: the bounce out of a long Breaking spell. True = it bounced.
-    internal static bool AfterTier()
+    internal static bool AfterTier(float dt)
     {
-        breakingSeconds = SanityMeter.Tier == SanityTier.Breaking && !SanityMeter.InShip ? breakingSeconds + Time.deltaTime : 0f;
+        breakingSeconds = SanityMeter.Tier == SanityTier.Breaking && !SanityMeter.InShip ? breakingSeconds + dt : 0f;
         if (breakingSeconds < BounceAfterSeconds)
         {
             return false;

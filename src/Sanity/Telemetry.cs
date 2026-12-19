@@ -61,6 +61,7 @@ internal static class Telemetry
 
     // ---- Day tracking ----
     private static bool wasOnMoon;
+    private static bool discardedThisMoon;
     private static int day;
     private static string moon = "-";
     private static float sampleTimer;
@@ -134,6 +135,7 @@ internal static class Telemetry
             if (wasOnMoon)
             {
                 wasOnMoon = false;
+                discardedThisMoon = true;
                 DayStats.Discard();
             }
             return;
@@ -144,13 +146,22 @@ internal static class Telemetry
         health = player.health;
 
         bool onMoon = SanityMeter.OnMoon;
+        if (!onMoon)
+        {
+            discardedThisMoon = false;
+        }
+        if (discardedThisMoon)
+        {
+            return;
+        }
         if (onMoon && !wasOnMoon)
         {
             StartDay();
         }
         else if (!onMoon && wasOnMoon)
         {
-            EndDay();
+            StartOfRound sor = StartOfRound.Instance;
+            EndDay(sor != null && sor.allPlayersDead ? "wipe" : "left");
         }
         wasOnMoon = onMoon;
         if (onMoon)

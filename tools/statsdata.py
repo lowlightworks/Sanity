@@ -60,11 +60,35 @@ TEST_TOOLS = ("Imperium", "UnityExplorer")
 
 def meter_touched(packet):
     """A day where the debug menu changed the meter or the director (set or froze sanity, paused it, ignored its
-    checks, forced chains). Its meter and director numbers (time per tier, symptom rates, drain) aren't normal, so
-    they're left out of those; everything else from the day (reactions, sounds, hits, monsters, content, errors) is
-    still used. Forced plays (F8, menu buttons) never reach the packet's counts, and the readout, debug keys and
-    Presence marker only show things, so they don't count."""
-    return get(packet, "debug", "debug_actions", default=0) > 0
+    checks, forced chains, or forced symptom plays). Its meter and director numbers (time per tier, symptom rates,
+    drain) aren't normal, so they're left out of those; everything else from the day (reactions, sounds, hits,
+    monsters, content, errors) is still used."""
+    dbg = packet.get("debug") or {}
+    return dbg.get("debug_actions", 0) > 0 or dbg.get("forced_plays", 0) > 0
+
+
+def is_default_settings(packet):
+    """True when gameplay-affecting settings are at default (or absent in older schemas)."""
+    st = packet.get("settings") or {}
+    if not isinstance(st, dict) or not st:
+        return True
+    for k in ("drain", "recovery", "frequency", "loudness"):
+        v = st.get(k)
+        if v is not None and abs(float(v) - 1.0) > 1e-3:
+            return False
+    off = st.get("symptoms_off")
+    if off is not None and str(off).strip() != "":
+        return False
+    return True
+
+
+def quantiles(values, probs=(0.1, 0.25, 0.5, 0.75, 0.9)):
+    """Return a list of quantile values for probs, or None entries if values is empty."""
+    vals = sorted(values)
+    if not vals:
+        return [None for _ in probs]
+    n = len(vals)
+    return [vals[min(n - 1, int(p * (n - 1)))] for p in probs]
 
 
 def test_tools(packet):

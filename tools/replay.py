@@ -71,7 +71,8 @@ TUNING = {
     "BreatherRelief": 10.0, "BreatherInsideSeconds": 120.0,
     # bounce: after BounceAfterSeconds in Breaking (outside the ship), sanity jumps back to at least BounceTo; then for
     # ResilienceSeconds the inside, outside and night drains run at ResilienceDrainMultiplier
-    "BounceAfterSeconds": 75.0, "BounceTo": 58.0, "ResilienceSeconds": 45.0, "ResilienceDrainMultiplier": 0.5,
+    "BounceAfterSeconds": 75.0, "BounceTo": 58.0, "PeakBounceDelay": 15.0, "ResilienceSeconds": 45.0, "ResilienceDrainMultiplier": 0.5,
+    "RelaxSeconds": 45.0, "PeakRelaxSeconds": 50.0,
     # find relief: picking up new scrap (a GRAB row "new scrap"), at most once per GrabReliefGapSeconds
     "GrabRelief": 2.0, "GrabReliefGapSeconds": 30.0,
     "MaxChancePerSecond": 0.024, "DepthFloor": 0.22, "ShipRateMultiplier": 0.25, "DipFloor": 0.1, "DipRecoverySeconds": 8.0,
@@ -118,16 +119,52 @@ def update_tier(value, tier, T):
 def session_settings(rows):
     """Dials and weather overrides recorded in the file's SESSION row (old files: dials 1/1, built-in weather)."""
     detail = next((r["detail"] for r in rows if r["event"] == "SESSION"), "")
-    drain = recovery = 1.0
+    drain = recovery = frequency = 1.0
     m = re.search(r"dials drain ([\d.]+) recovery ([\d.]+)", detail)
     if m:
         drain, recovery = float(m.group(1)), float(m.group(2))
+    fm = re.search(r"frequency ([\d.]+)", detail)
+    if fm:
+        frequency = float(fm.group(1))
     weather = dict(WEATHER)
     m = re.search(r" overrides (.*?)(?:; loot |$)", detail)
     if m:
         for name, out, inside, start in re.findall(r"([A-Za-z][\w ]*)=([\d.]+)/([\d.]+)/([\d.]+)", m.group(1)):
             weather[name.replace(" ", "").lower()] = (float(out), float(inside), min(1.0, max(0.0, float(start))))
-    return drain, recovery, weather
+    return drain, recovery, frequency, weather
+
+
+def combine_weather_multiplier(values, cap):
+    if not values:
+        return 1.0
+    best = max(values)
+    idx = values.index(best)
+    result = best + sum(0.5 * (v - 1.0) for i, v in enumerate(values) if i != idx and v > 1.0)
+    return min(cap, result)
+
+
+def resolve_weather(raw_name, weather_table):
+    key = (raw_name or "none").replace(" ", "").lower()
+    if key == "clear":
+        key = "none"
+    if key in weather_table:
+        return weather_table[key]
+    if "+" in key:
+        outs, ins, max_night = [], [], 0.0
+        for part in key.split("+"):
+            part = part.strip()
+            if not part:
+                continue
+            if part == "clear":
+                part = "none"
+            if part in weather_table:
+                wo, wi, wn = weather_table[part]
+                outs.append(wo)
+                ins.append(wi)
+                max_night = max(max_night, min(1.0, max(0.0, wn)))
+        if outs:
+            return (combine_weather_multiplier(outs, 1.6), combine_weather_multiplier(ins, 1.4), max_night)
+    return (1.0, 1.0, 0.0)
 
 
 def fair_shares_from(path):
@@ -219,26 +256,47 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
     drops = instant_drops(rows, T, fair_override)
 
     # The dials and weather overrides the game ran with (from the SESSION row), so the replay matches it.
-    drain_dial, recovery_dial, weather_table = session_settings(rows) if use_session else (1.0, 1.0, WEATHER)
+    drain_dial, recovery_dial, frequency_dial, weather_table = session_settings(rows) if use_session else (1.0, 1.0, 1.0, WEATHER)
     name = path.replace("\\", "/").split("/")[-1]
     if (drain_dial, recovery_dial) != (1.0, 1.0):
         NOTES.add(f"{name}: dials drain {drain_dial} recovery {recovery_dial} (from its SESSION row)")
     if weather_table != WEATHER:
         NOTES.add(f"{name}: weather overrides from its SESSION row")
 
-    trace = []          # (day, sanity, tier, dt, ship)
+    trace = []          # (day, sanity, tier, dt, ship, mood_rate, relax_now, freq)
     grabs = defaultdict(list)      # day -> times of new-scrap grabs (per day, so other days are never consumed)
+    peaks = defaultdict(list)      # day -> times of PEAK events
+    mood_rates = {}                # day -> DayMood.Rate
+    relax_events = defaultdict(list)
     for r in rows:
-        if r["kind"] == "E" and r["event"] == "GRAB" and "new scrap" in r.get("detail", ""):
-            grabs[r["day"]].append(float(r["t"]))
+        if r["kind"] == "E":
+            if r["event"] == "GRAB" and "new scrap" in r.get("detail", ""):
+                grabs[r["day"]].append(float(r["t"]))
+            elif r["event"] == "PEAK":
+                peaks[r["day"]].append(float(r["t"]))
+            elif r["event"] == "MOOD":
+                try:
+                    mood_rates[r["day"]] = float(r.get("value") or 1.0)
+                except ValueError:
+                    pass
+            elif r["event"] == "RELAX":
+                try:
+                    relax_events[r["day"]].append((float(r["t"]), float(r.get("value") or 0.0)))
+                except ValueError:
+                    pass
     for times in grabs.values():
         times.sort()
-    grab_i = 0
+    for times in peaks.values():
+        times.sort()
+    for evs in relax_events.values():
+        evs.sort()
+    grab_i = peak_i = relax_i = 0
     last_grab_relief = -1e9
     lengths = day_lengths(samples, T)
     DAY_FACTORS.update({(path, d): f for d, f in lengths.items()})
     power_off_at = {r["day"]: float(r["t"]) for r in rows if r["kind"] == "E" and r["event"] == "APPARATUS_PULLED"}
     day = None
+    relax_until = -1e9
     for r in samples:
         t = float(r["t"])
         if r["day"] != day:
@@ -256,7 +314,9 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
             lobby = lobby_multiplier(players, T)
             factor = max(0.25, lengths.get(day, 1.0))
             alone_s = inside_visit = breaking_s = resilience = 0.0
-            grab_i = 0
+            grab_i = peak_i = relax_i = 0
+            last_grab_relief = -1e9
+            relax_until = -1e9
             was_company = was_inside = False
             regroup_need = min(T["RegroupAloneMax"], max(T["RegroupAloneMin"],
                                T["RegroupAloneSeconds"] * 2.0 / max(1, players - 1))) if players > 1 else 1e9
@@ -274,8 +334,7 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
         ship = r["in_ship"] == "1"
         doors = r["doors_closed"] == "1"
         night = inv_lerp(T["SundownStart"], T["MidnightStart"], float(r["day_fraction"]))
-        weather_name = (r.get("weather") or "none").replace(" ", "").lower()
-        w_out, w_in, w_floor = weather_table.get("none" if weather_name == "clear" else weather_name, (1.0, 1.0, 0.0))
+        w_out, w_in, w_floor = resolve_weather(r.get("weather"), weather_table)
         night = max(night, w_floor)   # head start: drain and gain both treat it as at least this late
         exposure = night
         fear = float(r["fear"])
@@ -344,6 +403,8 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
                 value = drop[3]
                 ship_s = spiral = at_exit = out_s = 0.0
                 company = False
+                alone_s = inside_visit = breaking_s = resilience = 0.0
+                was_company = was_inside = False
                 drop[2] = None
                 continue
             if drop[0] == day and abs(drop[1] - t) <= 0.5 and drop[2]:
@@ -383,14 +444,25 @@ def replay_file(path, T, players_default=None, fair_override=None, use_session=T
         was_inside = inside
 
         tier = update_tier(value, tier, T)
+        today_peaks = peaks.get(day, [])
+        while peak_i < len(today_peaks) and today_peaks[peak_i] <= t + 0.5:
+            if tier == 3:
+                breaking_s = max(breaking_s, T["BounceAfterSeconds"] - T["PeakBounceDelay"])
+            relax_until = max(relax_until, t + T["PeakRelaxSeconds"])
+            peak_i += 1
+        today_relax = relax_events.get(day, [])
+        while relax_i < len(today_relax) and today_relax[relax_i][0] <= t + 0.5:
+            relax_until = max(relax_until, today_relax[relax_i][0] + today_relax[relax_i][1])
+            relax_i += 1
         breaking_s = breaking_s + dt if (tier == 3 and not ship) else 0.0
         if T["BounceAfterSeconds"] > 0 and breaking_s >= T["BounceAfterSeconds"]:
             value = max(value, T["BounceTo"])
             tier = update_tier(value, tier, T)
             resilience = T["ResilienceSeconds"]
             breaking_s = 0.0
+            relax_until = max(relax_until, t + T["RelaxSeconds"])
             EVENTS["bounce"] += 1
-        trace.append((day, value, tier, dt, ship))
+        trace.append((day, value, tier, dt, ship, mood_rates.get(day, 1.0), t < relax_until, frequency_dial))
     return trace
 
 
@@ -407,12 +479,12 @@ def estimate_rolls(trace, T, runs=40):
     calm_line = T["Tier1"]
     for _ in range(runs):
         day = None
-        for d, value, tier, dt, ship in trace:
+        for d, value, tier, dt, ship, mood_rate, relaxing, freq in trace:
             if d != day:
                 day, quiet, since = d, 0.0, 999.0
                 high = random.random() < T["WaveHighSeconds"] / (T["WaveHighSeconds"] + T["WaveLowSeconds"])
             since += dt
-            if tier == 0:
+            if tier == 0 or relaxing or freq <= 0:
                 continue
             ship_mult = T["ShipRateMultiplier"] if ship else 1.0
             quiet += dt * ship_mult
@@ -421,8 +493,9 @@ def estimate_rolls(trace, T, runs=40):
             if random.random() < dt / (T["WaveHighSeconds"] if high else T["WaveLowSeconds"]):
                 high = not high
             wave = T["WaveHigh"] if high else T["WaveLow"]
-            chance = T["MaxChancePerSecond"] * depth * dip * (1 + quiet / T["TensionDoublingSeconds"]) * wave * ship_mult
-            if random.random() < chance * dt:
+            tension = 1 + (quiet * freq) / T["TensionDoublingSeconds"]
+            chance = T["MaxChancePerSecond"] * depth * dip * tension * wave * mood_rate * freq * ship_mult
+            if random.random() < 1 - math.exp(-chance * dt):
                 hits += 1
                 quiet = since = 0.0
     return hits / runs / days
@@ -529,14 +602,14 @@ def main():
             continue
         tiers = Counter()
         lows = defaultdict(lambda: 100.0)
-        for d, value, tier, dt, _ in trace:
+        for d, value, tier, dt, *_ in trace:
             tiers[tier] += dt
             lows[d] = min(lows[d], value)
             long_day = DAY_FACTORS.get((path, d), 1.0) >= 1.5
             by_length["long days (x1.5+)" if long_day else "normal days"][tier] += dt
         prev = None
         spell = 0.0
-        for d, value, tier, dt, _ in trace:
+        for d, value, tier, dt, *_ in trace:
             alive_seconds += dt
             if prev is not None and prev[0] == d and tier != prev[1]:
                 changes += 1

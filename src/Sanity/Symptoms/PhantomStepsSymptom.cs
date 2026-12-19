@@ -98,6 +98,12 @@ internal sealed class PhantomStepsSymptom : Symptom
     private static int pendingCount;
 
     private static int previousClip = -1;
+    private static PhantomStepsSymptom? instance;
+
+    internal PhantomStepsSymptom()
+    {
+        instance = this;
+    }
 
     private enum Mode
     {
@@ -126,6 +132,8 @@ internal sealed class PhantomStepsSymptom : Symptom
     }
 
     internal override float RecoverySeconds => 120f;
+
+    internal override float MaxActiveSeconds => 25f;
 
     // Needs: not in the ship, no phantom sound or steps already playing, no living teammate within 15 m, not on a
     // ladder or in a special animation. Finding floor behind you (and, for follow, that you're walking) is TryPlay's.
@@ -262,6 +270,8 @@ internal sealed class PhantomStepsSymptom : Symptom
         }
 
         LastSource = path[0];
+        LastSubtype = mode == Mode.Pass ? "pass" : mode == Mode.Follow ? "follow" : "rush";
+        LastDistance = distance;
         string gait = player.isSprinting ? "sprinting" : Time.time - lastLocalStep <= WalkingRecently ? "walking" : "still";
         Telemetry.Event("PHANTOM_STEPS", distance, detail + " (you " + gait + ")");
         return true;
@@ -342,11 +352,15 @@ internal sealed class PhantomStepsSymptom : Symptom
                     }
                 }
             }
-            if (ended.Length == 0)
+            bool completedNormally = ended.Length == 0;
+            if (completedNormally)
             {
                 ended = "walked past";
             }
-            yield return new WaitForSeconds(0.6f);   // let the last step ring out
+            if (completedNormally)
+            {
+                yield return new WaitForSeconds(0.6f);   // let the last step ring out
+            }
         }
         finally
         {
@@ -408,12 +422,16 @@ internal sealed class PhantomStepsSymptom : Symptom
                     played++;
                 }
             }
-            if (ended.Length == 0)
+            bool completedNormally = ended.Length == 0;
+            if (completedNormally)
             {
                 ended = "finished";
             }
             following = false;
-            yield return new WaitForSeconds(0.6f);
+            if (completedNormally)
+            {
+                yield return new WaitForSeconds(0.6f);
+            }
         }
         finally
         {
@@ -451,7 +469,8 @@ internal sealed class PhantomStepsSymptom : Symptom
                     }
                 }
             }
-            if (ended.Length == 0)
+            bool completedNormally = ended.Length == 0;
+            if (completedNormally)
             {
                 ended = "reached you";
                 if (mode == "rush")
@@ -459,7 +478,10 @@ internal sealed class PhantomStepsSymptom : Symptom
                     SanityDirector.Peak("a rush reached you");
                 }
             }
-            yield return new WaitForSeconds(0.6f);
+            if (completedNormally)
+            {
+                yield return new WaitForSeconds(0.6f);
+            }
         }
         finally
         {
@@ -500,7 +522,25 @@ internal sealed class PhantomStepsSymptom : Symptom
             Object.Destroy(source.gameObject);
         }
         PhantomAudio.Release();
+        if (instance != null && (mode == "pass" || mode == "follow" || mode == "rush"))
+        {
+            SymptomTracker.EndReason endReason = ended == "died" ? SymptomTracker.EndReason.InterruptedDeath
+                : ended == "left the moon" ? SymptomTracker.EndReason.Teardown
+                : ended == "entered the ship" ? SymptomTracker.EndReason.InterruptedShip
+                : ended == "left the facility" || ended == "went inside" ? SymptomTracker.EndReason.InterruptedArea
+                : ended.Contains("looked") ? SymptomTracker.EndReason.PlayerLooked
+                : SymptomTracker.EndReason.Completed;
+            SymptomTracker.End(instance, endReason);
+        }
         float lasted = Time.time - started;
+        if (mode == "pass" || mode == "follow" || mode == "rush")
+        {
+            string shortOut = ended.Contains("looked") ? "looked"
+                : ended.Contains("stopped") ? "stopped"
+                : ended == "walked past" || ended == "finished" || ended == "reached you" ? "done"
+                : "aborted";
+            DayStats.NoteEventOutcome("PhantomSteps", Invariant($"{shortOut}:{played}/{planned}"));
+        }
         Telemetry.Event("PHANTOM_STEPS_END", played, Invariant($"{mode} {played}/{planned} steps ended {ended} after {lasted:F1}s"));
     }
 

@@ -30,10 +30,10 @@ internal sealed class PhantomHitSymptom : Symptom
     // The fear spike when the hit lands, by how hard it hit: even a light hit crosses the game's 0.40 high-fear cue
     // (0.5 matches close mob jumps; 0.6 crosses the 0.50 heartbeat line; 0.75 crosses 0.70 high-action like a Thumper
     // charge, staying below 0.90 dread).
-    private const int HardHit = 30;                     // thumper, hoarding bug, hygrodere
+    private const int HardHit = 30;                     // thumper, hoarding bug
     private const float HardHitFear = 0.75f;            // Thumper charge level (above 0.70 high-action, below 0.90 dread)
     private const float HitFear = 0.6f;                 // around 20 (baboon hawk, a person): crosses 0.50 heartbeat
-    private const int LightHit = 10;                    // snare flea, butler, sapsucker, puma
+    private const int LightHit = 10;                    // snare flea, sapsucker, puma
     private const float LightHitFear = 0.5f;            // crosses 0.40 high-fear cue (matches close mob jumps)
     private const float CauseLead = 0.15f;              // delay between the attack/trigger sound and the hit landing
     private const float CauseMinDistance = 1.5f;
@@ -51,10 +51,8 @@ internal sealed class PhantomHitSymptom : Symptom
     {
         ["Hoarding bug"] = 30,
         ["Thumper"] = 40,
-        ["Hygrodere"] = 35,
         ["Baboon hawk"] = 20,
         ["Snare flea"] = 10,
-        ["Butler"] = 10,
         ["Giant sapsucker"] = 10,
         ["Puma"] = 7,
         [Person] = 20,
@@ -125,6 +123,8 @@ internal sealed class PhantomHitSymptom : Symptom
     internal override float BaseWeight => 0.8f;
 
     internal override float RecoverySeconds => 180f;
+
+    internal override float MaxActiveSeconds => 10f;
 
     // Needs: not in the ship, room above 26 on the shown health, no real damage for 30 s, fear below 0.4, not already
     // running, and no other phantom sound currently holding the audio slot.
@@ -209,13 +209,14 @@ internal sealed class PhantomHitSymptom : Symptom
         string cause = why;
         if (withCause)
         {
-            cause = PlayCause(player, room, out string monster);
+            cause = PlayCause(player, room, out string monster, out Vector3 sourcePos);
             if (monster.Length == 0)
             {
                 LastFailure = $"no attack sound could play ({cause})";
                 return false;
             }
             who = monster;
+            LastSource = sourcePos;
         }
         if (!Hits.TryGetValue(who, out int damage) || damage > room)
         {
@@ -223,7 +224,7 @@ internal sealed class PhantomHitSymptom : Symptom
             return false;
         }
         playing = true;
-        if (!PhantomAudio.Run(Run(player, hud, damage, tier == SanityTier.Breaking)))
+        if (!PhantomAudio.Run(Run(this, player, hud, damage, tier == SanityTier.Breaking)))
         {
             playing = false;
             LastFailure = "nothing to run it on";
@@ -231,12 +232,14 @@ internal sealed class PhantomHitSymptom : Symptom
         }
         Telemetry.Event("PHANTOM_HIT", damage, Invariant(
             $"as {who} hit {damage} (shown {before} -> {before - damage}, real {player.health}) cause {cause}"));
+        LastSubtype = Invariant($"{who}:{damage}");
         DayStats.NoteHit(who, damage);
         return true;
     }
 
     internal override void ResetDay()
     {
+        playing = false;
         lost = 0;
         lostAtPeak = 0;
         creepBank = 0f;
@@ -283,6 +286,7 @@ internal sealed class PhantomHitSymptom : Symptom
     // Death or a revive: the lie is over (the game shows the truth from then on).
     internal static void ClearLost()
     {
+        playing = false;
         lost = 0;
         lostAtPeak = 0;
         creepBank = 0f;
@@ -292,15 +296,16 @@ internal sealed class PhantomHitSymptom : Symptom
 
     // An attack sound behind you just before the hit, from a monster that fits here (the Attackers catalog) and whose
     // hit fits the room left on the shown health. monster = its name ("" if no sound played).
-    private static string PlayCause(PlayerControllerB player, int room, out string monster)
+    private static string PlayCause(PlayerControllerB player, int room, out string monster, out Vector3 sourcePos)
     {
         monster = "";
+        sourcePos = Vector3.zero;
         if (PhantomAudio.IsPlaying)
         {
             return "none (another phantom sound playing)";
         }
         bool played = PhantomSoundSymptom.PlayCloseOneShot(player, CauseMinDistance, CauseMaxDistance, out string what, out _,
-            out string name, candidate => Hits.TryGetValue(candidate, out int h) && h <= room);
+            out string name, out sourcePos, candidate => Hits.TryGetValue(candidate, out int h) && h <= room);
         if (played)
         {
             monster = name;
@@ -308,10 +313,11 @@ internal sealed class PhantomHitSymptom : Symptom
         return played ? what : "none";
     }
 
-    private static IEnumerator Run(PlayerControllerB player, HUDManager hud, int damage, bool breaking)
+    private static IEnumerator Run(PhantomHitSymptom owner, PlayerControllerB player, HUDManager hud, int damage, bool breaking)
     {
         int real = player.health;
         string ended = "landed";
+        SymptomTracker.EndReason endReason = SymptomTracker.EndReason.Completed;
         try
         {
             for (float t = 0f; t < CauseLead; t += Time.deltaTime)
@@ -321,6 +327,10 @@ internal sealed class PhantomHitSymptom : Symptom
             if (Interrupted(player, hud, real))
             {
                 ended = "stopped by real damage, death or leaving";
+                endReason = player == null || player.isPlayerDead ? SymptomTracker.EndReason.InterruptedDeath
+                    : !SanityMeter.OnMoon ? SymptomTracker.EndReason.Teardown
+                    : player.isInHangarShipRoom ? SymptomTracker.EndReason.InterruptedShip
+                    : SymptomTracker.EndReason.InterruptedRealEvent;
                 yield break;
             }
 
@@ -336,6 +346,7 @@ internal sealed class PhantomHitSymptom : Symptom
             {
                 hud.UIAudio.PlayOneShot(startOfRound.damageSFX, 1f);
             }
+            SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Hud | SymptomTracker.OutputFlag.Audio);
             hud.ShakeCamera(damage >= BigShakeFrom ? ScreenShakeType.Big : ScreenShakeType.Small);
             Flinch(player, damage);
             SpectatorSync.SendHitFlinch(player.transform.position);
@@ -349,6 +360,7 @@ internal sealed class PhantomHitSymptom : Symptom
         finally
         {
             playing = false;
+            SymptomTracker.End(owner, endReason);
             Telemetry.Event("PHANTOM_HIT_END", lost, Invariant($"{ended}; health shown {Shown(player != null ? player.health : 0)} real {(player != null ? player.health : 0)}"));
         }
     }

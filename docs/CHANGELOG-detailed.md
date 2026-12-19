@@ -3,6 +3,28 @@
 The technical version of [CHANGELOG.md](../CHANGELOG.md): what changed, with the numbers and where it lives in the
 code. For how everything works now, see [design.md](design.md).
 
+## 0.2.2 (2026-12-19)
+
+### Fixed
+- **Frozen-clock moon guards** (`Symptoms/FakeShipWarningSymptom.cs`, `Symptoms/LostTimeSymptom.cs`): gated fake midnight warnings and Lost Time on `DayLength.Measured` so moons whose clock never advances (such as `42 Cosmocos` and `42-2 Glimmer`) never trigger impossible clock scares.
+- **`SanityNet` disconnect listener leak & version-mismatch tracking** (`SanityNet.cs`): removed the 4 duplicate `OnClientStopped`/`OnServerStopped` delegate subscriptions in `HasDeadListeners`, `SendSpectate`, `OnHello`, and `OnSpectate` (subscribing strictly in `Attach()`), added `DayStats.NoteNetMismatch` on `ProtocolVersion` mismatch, and added an ephemeral host-generated non-zero `uint` `round_id` (`Lowlight.Sanity.RoundId`) per `OnMoon` edge for multiplayer packet correlation.
+- **Steam-invite consent notice & stats uploader reliability** (`StatsPanel.cs`, `StatsUploader.cs`): added `TryShowInOrbit` so Steam-invite joiners who skip the main menu still see the one-time anonymous stats notice safely in orbit; fixed `StatsUploader` `302`/`303` redirect handling by following `Location` via `UnityWebRequest.Get`, added `2-25 s` submit / `5-20 s` startup jitter, `30 -> 60 -> 120 s` retry backoff (up to 3 per launch), and `60 KB` JSON array batching (`tools/stats-endpoint/Code.gs` updated with `MAX_CHARS = 64 * 1024`, array-batch support, `waitLock(15000)`, grouped `setValues`, and 45,000-row tab rotation).
+- **Phantom hit, footsteps, door & Presence edge cases** (`Symptoms/PhantomHitSymptom.cs`, `PhantomStepsSymptom.cs`, `FakeLockedDoorSymptom.cs`, `Patches/DoorPatch.cs`, `PresenceSymptom.cs`, `SpectatorSync.Items.cs`):
+  - Reset `PhantomHitSymptom.playing = false` in `ResetDay()` and `ClearLost()`, set `LastSource` from `PhantomSoundSymptom.PlayCloseOneShot` for directional reaction tracking, and removed unreachable `Hygrodere` and `Butler` entries from `Hits` (excluded by `MonsterSoundCatalog.Attackers`).
+  - Only yield the `0.6 s` `PhantomStepsSymptom` tail wait on normal completion, releasing `PhantomAudio` immediately on aborts (`died`, `left the moon`, `entered the ship`).
+  - Wrapped `DoorPatch` `EndLockedLook` finalizers in `try/catch` with `Safety.Report`, cached `FakeLockedDoorSymptom.Doors()` once per moon, and cached `PhantomHazardSymptom.EnsureLiveHazards` once per moon (60 s rescan only inside `TryPlay`, never `CantPlayReason`).
+  - Guarded `PresenceSymptom.ClimaxCoroutine` tail loop against `isPlayerDead`, `!OnMoon`, and `!ModEnabled.Value`, and replaced per-hide `GetComponentsInChildren<T>()` allocations in `SpectatorSync.Items.cs` with static reusable `List<T>` caches.
+- **16-player lobby & telemetry guards** (`SanityMeter.cs`, `SanityReliefs.cs`, `Telemetry.cs`, `FlickerSymptom.cs`): capped teammate-death sanity drops to `25` per `10 s` rolling window, added `RegroupCooldownSeconds = 45f` in `SanityReliefs`, distinguished `"wipe"` day-end when `allPlayersDead`, guarded mid-day stats toggle double-counting (`discardedThisMoon`), and split `"no interior lights"` from normal LOS misses in `FlickerSymptom`.
+
+### Changed
+- **Indoor-only Presence** (`Symptoms/PresenceSymptom.cs`): restricted `PresenceSymptom.CantPlayReason` to inside the facility (`!player.isInsideFactory`).
+- **Phantom hazard rebalancing** (`Symptoms/PhantomHazardSymptom.cs`): rebalanced mine vs turret preference (`55-70%` mine when both are eligible), relaxed `MineMinSpeed`/`MineStopSpeed` (`0.7f`/`0.5f`), tightened turret alert range (`3.5-7 m` Disturbed, `3-5.5 m` Breaking), and added a lightweight upfront `HasTurretPlacement` check in `CantPlayReason` to cut placement failures.
+- **Slow-clock Lost Time ceiling** (`Symptoms/LostTimeSymptom.cs`): lowered the `EarliestSeconds` ceiling from `600 s` (`10 min`) to `450 s` (`7.5 min`) when `DayLength.Factor > 1.3f` so slow-clock modded days still see Lost Time.
+- **Poisson director step & finalized Schema v4 QA/telemetry** (`SanityDirector.cs`, `DirectorLayers.cs`, `SymptomTracker.cs`, `DayStats.cs`, `DayStats.Packet.cs`, `Reactions.cs`, `tools/analyze.py`, `tools/replay.py`):
+  - Switched `SanityDirector.Tick` and `Waves.Tick` to exact Poisson frame steps (`1 - exp(-lambda * dt)`) and tracked `pacing.lambda_roll`.
+  - Added generic `SymptomTracker` runtime QA (`ghost`, `stuck`, `contract`, `leak`, `hitch_ms`, `anoms`) and clean-state teardown audits, vanilla-twin reaction baselines (`twin_fear`, `twin_ship_warn`, `twin_locked_door`), directional occlusion (`occ`), 30 s ship-distance delta (`ship_d`) for slow cognitive symptoms, `opp` opportunity roll tracking, `breaking_spells`, `meter.loot_halved` / `meter.wasted_0`, `env.interior_lights` / `env.plugins`, and removed `placebo_*` probes.
+  - Synced `tools/replay.py` with C# parity fixes (combined `+` weathers, `Revive()` relief/bounce reset, `PeakBounceDelay = 15s`, per-day `last_grab_relief`, and `DayMood.Rate`/`Relaxing`/`frequency` in `estimate_rolls`).
+
 ## 0.2.1 (2026-12-18)
 
 ### Fixed

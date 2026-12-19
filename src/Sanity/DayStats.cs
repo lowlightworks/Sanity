@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text;
 using GameNetcodeStuff;
 using Sanity.Symptoms;
 using UnityEngine;
@@ -10,19 +9,20 @@ using UnityEngine;
 namespace Sanity;
 
 // The anonymous stats: one small packet per player per in-game day, built from direct structured calls from gameplay,
-// the director, reaction probes, and telemetry events: the time budget, trips inside, the
-// monsters on the moon, each phantom sound, and the day's context (moon, interior, weather, mood...), re-read once a
-// second while on the moon.
-// The day ends when the ship is back in orbit, the game is closed ("quit"), or the round is gone ("disconnected").
-// Only numbers and content names: no player names, no IDs that last beyond one game launch, no positions or times of
-// day. The packet is sent (StatsUploader) only while sharing is on; every field is listed in the README.
+// the director, reaction probes, spectator sync, and telemetry events.
+// Only numbers, short codes, and content names: no player names, no persistent IDs, no positions or timestamps.
+// The packet is sent (StatsUploader) only while sharing is on; every field is listed in the README.
 // Format: JSON, "schema" = SchemaVersion (raise it whenever a field changes meaning). Unknown values are "unknown" or
 // -1, never an error: anything that fails is skipped and the rest of the packet still goes.
-internal static class DayStats
+internal static partial class DayStats
 {
-    internal const int SchemaVersion = 3;
+    internal const int SchemaVersion = 4;
     private const int MaxSounds = 30;
     private const int MaxMonsters = 30;
+    private const int MaxEvents = 40;
+    private const int MaxFailKeys = 24;
+    private const int MaxSpectateKinds = 20;
+    private const int MaxReasonLength = 36;
     private const float FearLine = 0.1f;          // the game's own "tension" line
 
     // A new random number every game launch: tells one launch's days apart (and retries apart), nothing more.
@@ -46,51 +46,55 @@ internal static class DayStats
     // Per symptom (by config key): what happened to it today.
     private static readonly Dictionary<string, int[]> Counts = new Dictionary<string, int[]>();
     private const int Drawn = 0, Played = 1, Held = 2, Dropped = 3, Failed = 4, Rejected = 5,
-        PlayedU = 6, PlayedD = 7, PlayedB = 8, PlayedInside = 9, PlayedOutside = 10, PlayedShip = 11, Size = 12;
+        PlayedU = 6, PlayedD = 7, PlayedB = 8, PlayedInside = 9, PlayedOutside = 10, PlayedShip = 11, Elig = 12, Size = 13;
 
-    // Reactions (unconfounded probes only): per symptom key, plus place-split control baselines.
+    // Reactions (unconfounded probes only): per symptom/twin key, place-split controls, and gait-stratified controls.
     private static readonly Dictionary<string, int[]> ReactionCounts = new Dictionary<string, int[]>();
+    private static readonly Dictionary<string, ReactionExtra> ReactionExtras = new Dictionary<string, ReactionExtra>();
+    private static readonly Dictionary<string, int[]> GaitCtrlCounts = new Dictionary<string, int[]>();
+    private static readonly Dictionary<string, ReactionExtra> GaitCtrlExtras = new Dictionary<string, ReactionExtra>();
     private const int Probes = 0, Directional = 1, Turned = 2, LookedAround = 3, Stopped = 4, Sprinted = 5, Scanned = 6,
         PlaceInside = 7, PlaceOutside = 8, PlaceShip = 9, RSize = 10;
 
-    // Each phantom sound: which monster, why picked, pool size, jumpiness, where, ground, and probe reaction.
-    private sealed class Sound
-    {
-        internal string Monster = ContentInfo.Unknown;
-        internal string Source = ContentInfo.Unknown;
-        internal string Place = ContentInfo.Unknown;
-        internal string Ground = ContentInfo.Unknown;
-        internal string Origin = "pool";
-        internal int Pool;
-        internal float Jumpy;
-        internal int Turned = -1;
-        internal int Stopped = -1;
-    }
-    private static readonly List<Sound> Sounds = new List<Sound>();
+    // Timeline events, failure reasons, pacing, spectator sync, meter drivers, and player pace.
+    private static readonly List<EventRecord> Events = new List<EventRecord>();
+    private static readonly Dictionary<string, EventRecord> LatestEventBySymptom = new Dictionary<string, EventRecord>();
+    private static EventRecord? justPlayedEvent;
+    private static readonly Dictionary<string, int> FailReasons = new Dictionary<string, int>();
 
-    // Each phantom hit: what it imitated, and the health it showed as lost.
+    private static float belowCalmSeconds, quietBelowCalm, maxQuietBelowCalm, firstPlayBelowCalm = -1f, relaxBelowCalmSeconds;
+    private static int rollsCount, emptyRolls, failedRolls, peaksCount;
+
+    private static int maxSanityPeers;
+    private static bool hadSanityHost;
+    private static float watchedSeconds;
+    private static readonly Dictionary<string, int> SpectateSent = new Dictionary<string, int>();
+    private static readonly Dictionary<string, int> SpectateRecv = new Dictionary<string, int>();
+
+    private static float drainInside, drainOutside, drainNight, drainFear, drainInstant;
+    private static float recShip, recRelief, recBounce, endSanity = 100f, clockStart = -1f, clockEnd = -1f;
+
+    private static Vector3 lastPlayerPos;
+    private static bool hasLastPlayerPos;
+    private static float walkSpeedSum, walkSpeedTime, sprintSpeedSum, sprintSpeedTime;
+    private static int walkieSeconds;
+
+    // Sounds, hits, apparatus, monsters, trips, lost time, and eligibility.
+    private static readonly List<Sound> Sounds = new List<Sound>();
     private static readonly List<(string As, int Damage)> Hits = new List<(string, int)>();
     private static float powerOffAt = -1f;   // seconds alive on the moon when the apparatus was pulled (-1: it wasn't)
-    private static Sound? justPlayed;   // the newest sound, until Reactions opens its probe and takes it
+    private static Sound? justPlayed;        // the newest sound, until Reactions opens its probe and takes it
 
-    // Monsters seen on the moon today: name -> (count, source).
-    private static readonly Dictionary<string, (int Count, string Source)> Monsters = new Dictionary<string, (int, string)>();
+    private static readonly Dictionary<string, (int Count, string Source, bool Cataloged)> Monsters = new Dictionary<string, (int, string, bool)>();
     private static readonly HashSet<int> MonstersCounted = new HashSet<int>();
     private static float monsterTimer;
-
-    // Trips inside (durations fed by SanityMeter).
     private static readonly List<float> Trips = new List<float>();
 
-    // Lost time.
     private static bool lostTimeFired;
     private static float lostTimeMinutes = -1f, lostTimeTrip = -1f;
-
-    // From EligibilityLog: per symptom key, seconds it could have played, and its main blocker.
     private static readonly Dictionary<string, (int Seconds, string Blocker)> Eligibility = new Dictionary<string, (int, string)>();
 
-    // The day's context, re-read once a second while on the moon. The packet is built from this copy, not read at the
-    // end: by then the weather, day length and mood are already reset (back in orbit), the dead are revived, and after
-    // a disconnect the round is gone altogether.
+    // The day's context, re-read once a second while on the moon.
     private static string moonName = ContentInfo.Unknown, moonSource = ContentInfo.Unknown;
     private static string interiorName = ContentInfo.Unknown, interiorSource = ContentInfo.Unknown;
     private static string weatherName = ContentInfo.Unknown, moodName = ContentInfo.Unknown;
@@ -118,6 +122,28 @@ internal static class DayStats
             Errors.Clear();
             Counts.Clear();
             ReactionCounts.Clear();
+            ReactionExtras.Clear();
+            GaitCtrlCounts.Clear();
+            GaitCtrlExtras.Clear();
+            Events.Clear();
+            LatestEventBySymptom.Clear();
+            justPlayedEvent = null;
+            FailReasons.Clear();
+            belowCalmSeconds = quietBelowCalm = maxQuietBelowCalm = relaxBelowCalmSeconds = 0f;
+            firstPlayBelowCalm = -1f;
+            rollsCount = emptyRolls = failedRolls = peaksCount = 0;
+            maxSanityPeers = 0;
+            hadSanityHost = false;
+            watchedSeconds = 0f;
+            SpectateSent.Clear();
+            SpectateRecv.Clear();
+            drainInside = drainOutside = drainNight = drainFear = drainInstant = 0f;
+            recShip = recRelief = recBounce = 0f;
+            clockStart = clockEnd = -1f;
+            endSanity = 100f;
+            hasLastPlayerPos = false;
+            walkSpeedSum = walkSpeedTime = sprintSpeedSum = sprintSpeedTime = 0f;
+            walkieSeconds = 0;
             Sounds.Clear();
             justPlayed = null;
             Hits.Clear();
@@ -134,6 +160,7 @@ internal static class DayStats
             earlyVote = false;
             teammatesAlive = -1;
             revives = 0;
+            ResetExtraDayFields();
             ReadContext();
         });
     }
@@ -153,24 +180,88 @@ internal static class DayStats
         }
         try
         {
-            // Once a second, alive or dead: the monsters on the moon and the day's context.
+            // Once a second, alive or dead: the monsters on the moon, peer count, walkie carry, and day context.
             monsterTimer -= dt;
             if (monsterTimer <= 0f)
             {
                 monsterTimer = 1f;
                 CountMonsters();
                 ReadContext();
+                maxSanityPeers = Mathf.Max(maxSanityPeers, SanityNet.PeerCount);
+                hadSanityHost |= SanityNet.HostSupported;
+                if (!player.isPlayerDead && PlayerUtil.CarriesWalkie(player, poweredOnly: true))
+                {
+                    walkieSeconds++;
+                }
             }
 
             if (player.isPlayerDead)
             {
                 dead += dt;
+                hasLastPlayerPos = false;
+                if (player.spectatedPlayerScript != null && !player.spectatedPlayerScript.isPlayerDead)
+                {
+                    watchedSeconds += dt;
+                }
                 return;
             }
 
             alive += dt;
-            TierSeconds[(int)SanityMeter.Tier] += dt;
+            SanityTier tier = SanityMeter.Tier;
+            TierSeconds[(int)tier] += dt;
             minSanity = Mathf.Min(minSanity, SanityMeter.Value);
+            endSanity = SanityMeter.Value;
+
+            if (tier != SanityTier.Calm)
+            {
+                if (SanityDirector.Relaxing)
+                {
+                    relaxBelowCalmSeconds += dt;
+                }
+                else if (!SanityMeter.InShip)
+                {
+                    belowCalmSeconds += dt;
+                    quietBelowCalm += dt;
+                    if (quietBelowCalm > maxQuietBelowCalm)
+                    {
+                        maxQuietBelowCalm = quietBelowCalm;
+                    }
+                }
+            }
+
+            if (!SanityMeter.Frozen)
+            {
+                drainInside += SanityMeter.PartInside * dt;
+                drainOutside += SanityMeter.PartOutside * dt;
+                drainNight += SanityMeter.PartNight * dt;
+                drainFear += SanityMeter.PartFear * dt;
+                recShip += SanityMeter.PartShip * dt;
+            }
+
+            Vector3 here = player.transform.position;
+            if (hasLastPlayerPos && dt > 0f)
+            {
+                Vector3 delta = here - lastPlayerPos;
+                delta.y = 0f;
+                float dist = delta.magnitude;
+                if (dist < 4f)
+                {
+                    float speed = dist / dt;
+                    if (!player.isSprinting && speed > 1.5f && speed < 9f)
+                    {
+                        walkSpeedSum += dist;
+                        walkSpeedTime += dt;
+                    }
+                    else if (player.isSprinting && speed > 4.5f && speed < 18f)
+                    {
+                        sprintSpeedSum += dist;
+                        sprintSpeedTime += dt;
+                    }
+                }
+            }
+            lastPlayerPos = here;
+            hasLastPlayerPos = true;
+
             bool company = SanityMeter.NearTeammate;
             if (SanityMeter.InShip)
             {
@@ -214,7 +305,10 @@ internal static class DayStats
             switch (name)
             {
                 case "TIER": tierChanges++; break;
-                case "BOUNCE": bounces++; break;
+                case "BOUNCE":
+                    bounces++;
+                    recBounce += Mathf.Max(0f, value);
+                    break;
                 case "ECHO": echoes++; break;
                 case "FEAR_JUMP": realFearJumps++; break;
                 case "DAMAGE": hits++; damageTaken += Mathf.Abs(value); break;
@@ -225,7 +319,10 @@ internal static class DayStats
                 case "LOOT_RECOVERY": lootSanity += Mathf.Max(0f, value); break;
                 case "DEBUG": debugEvents++; break;
                 case "SANITY_ERROR": Add(Errors, ContentInfo.Clean(detail.Split(':')[0])); break;
-                case "RELIEF": Add(Reliefs, ContentInfo.Clean(detail.Split(' ')[0])); break;
+                case "RELIEF":
+                    Add(Reliefs, ContentInfo.Clean(detail.Split(' ')[0]));
+                    recRelief += Mathf.Max(0f, value);
+                    break;
             }
         }
         catch (Exception e)
@@ -244,6 +341,55 @@ internal static class DayStats
         }
     }
 
+    internal static void NoteInstantDrain(float amount)
+    {
+        if (active && amount > 0f)
+        {
+            drainInstant += amount;
+        }
+    }
+
+    internal static void NoteRoll(int eligibleCount, bool played)
+    {
+        if (!active)
+        {
+            return;
+        }
+        rollsCount++;
+        if (eligibleCount == 0)
+        {
+            emptyRolls++;
+        }
+        else if (!played)
+        {
+            failedRolls++;
+        }
+    }
+
+    internal static void NotePeak()
+    {
+        if (active)
+        {
+            peaksCount++;
+        }
+    }
+
+    internal static void NoteSpectateSent(string kind)
+    {
+        if (active && kind.Length > 0 && (SpectateSent.ContainsKey(kind) || SpectateSent.Count < MaxSpectateKinds))
+        {
+            Add(SpectateSent, kind);
+        }
+    }
+
+    internal static void NoteSpectateRecv(string kind)
+    {
+        if (active && kind.Length > 0 && (SpectateRecv.ContainsKey(kind) || SpectateRecv.Count < MaxSpectateKinds))
+        {
+            Add(SpectateRecv, kind);
+        }
+    }
+
     internal static void NoteSymptomDrawn(string key)
     {
         if (active)
@@ -252,7 +398,8 @@ internal static class DayStats
         }
     }
 
-    internal static void NoteSymptomPlayed(string key, SanityTier tier, string place, bool forced)
+    internal static void NoteSymptomPlayed(string key, SanityTier tier, string place, bool forced,
+                                           string subtype = "", float distance = -1f, float heldSeconds = 0f)
     {
         if (!active)
         {
@@ -261,12 +408,91 @@ internal static class DayStats
         if (forced)
         {
             forcedPlays++;
+            LatestEventBySymptom.Remove(key);
+            justPlayedEvent = null;
             return;
         }
         int[] n = SymptomCounts(key);
         n[Played]++;
         n[tier >= SanityTier.Breaking ? PlayedB : tier >= SanityTier.Disturbed ? PlayedD : PlayedU]++;
         n[place == "inside" ? PlayedInside : place == "ship" ? PlayedShip : PlayedOutside]++;
+
+        if (firstPlayBelowCalm < 0f)
+        {
+            firstPlayBelowCalm = belowCalmSeconds;
+        }
+        if (quietBelowCalm > maxQuietBelowCalm)
+        {
+            maxQuietBelowCalm = quietBelowCalm;
+        }
+        quietBelowCalm = 0f;
+
+        justPlayedEvent = null;
+        if (Events.Count < MaxEvents)
+        {
+            EventRecord ev = new EventRecord
+            {
+                T = (int)alive,
+                Sym = key,
+                Sub = subtype.Length > 0 ? ContentInfo.Clean(subtype) : "",
+                Tier = tier >= SanityTier.Breaking ? "B" : tier >= SanityTier.Disturbed ? "D" : "U",
+                Place = place == "inside" ? "I" : place == "ship" ? "S" : "O",
+                Dist = distance >= 0f ? distance : -1f,
+                Held = heldSeconds > 0f ? heldSeconds : 0f,
+            };
+            Events.Add(ev);
+            LatestEventBySymptom[key] = ev;
+            justPlayedEvent = ev;
+        }
+    }
+
+    internal static object? TakeEvent()
+    {
+        EventRecord? ev = justPlayedEvent;
+        justPlayedEvent = null;
+        return ev;
+    }
+
+    internal static void NoteEventOutcome(string key, string outcome)
+    {
+        if (active && outcome.Length > 0 && LatestEventBySymptom.TryGetValue(key, out EventRecord ev) && ev.Outcome.Length == 0)
+        {
+            ev.Outcome = ContentInfo.Clean(outcome);
+            LatestEventBySymptom.Remove(key);
+        }
+    }
+
+    internal static void EventReaction(object? record, bool clean, string confound, bool directional,
+                                       bool turned, float turnTime, bool lookedAround, bool stopped,
+                                       bool sprinted, bool scanned, bool away, bool toward,
+                                       float yawDelta, float speedDelta, bool moving,
+                                       bool wasMoving, bool wasSprinting,
+                                       bool used = false, float rotDeltaPeak = 0f, float angleDelta = 0f,
+                                       bool company = false, bool lightOn = false,
+                                       int gait = 0, bool occluded = false)
+    {
+        if (record is not EventRecord ev)
+        {
+            return;
+        }
+        ev.HasRx = true;
+        ev.RxClean = clean;
+        ev.RxConfound = clean ? "" : ContentInfo.Clean(confound);
+        ev.RxTurn = directional ? (turned ? 1 : 0) : -1;
+        ev.RxTurnS = directional && turned ? turnTime : -1f;
+        ev.RxLook = lookedAround;
+        ev.RxStop = stopped;
+        ev.RxSprint = sprinted;
+        ev.RxScan = scanned;
+        ev.RxUse = used;
+        ev.RxAway = away;
+        ev.RxToward = toward;
+        ev.RxRotDelta = rotDeltaPeak;
+        ev.RxAngleDelta = angleDelta;
+        ev.RxGait = gait;
+        ev.RxOccluded = occluded;
+        ev.RxCompany = company;
+        ev.RxLight = lightOn;
     }
 
     internal static void NoteSymptomHeld(string key, bool forced)
@@ -293,11 +519,21 @@ internal static class DayStats
         }
     }
 
-    internal static void NoteSymptomFailed(string key, bool forced)
+    internal static void NoteSymptomFailed(string key, bool forced, string reason = "")
     {
-        if (active && !forced)
+        if (!active || forced)
         {
-            SymptomCounts(key)[Failed]++;
+            return;
+        }
+        SymptomCounts(key)[Failed]++;
+        if (reason.Length > 0)
+        {
+            string tag = ShortReason(reason);
+            string failKey = key + ":" + tag;
+            if (FailReasons.ContainsKey(failKey) || FailReasons.Count < MaxFailKeys)
+            {
+                Add(FailReasons, failKey);
+            }
         }
     }
 
@@ -310,23 +546,43 @@ internal static class DayStats
     }
 
     internal static void NoteReaction(bool real, string name, string place, bool belowCalm, bool directional,
-        bool turned, bool lookedAround, bool stopped, bool sprinted, bool scanned, bool clean)
+        bool turned, bool lookedAround, bool stopped, bool sprinted, bool scanned, bool clean,
+        bool away = false, bool toward = false, float yawDelta = 0f, float speedDelta = 0f, float turnTime = -1f,
+        bool wasMoving = false, bool wasSprinting = false,
+        bool isTwin = false, string gait = "still", bool used = false, float rotDeltaPeak = 0f, float angleDelta = 0f)
     {
         if (!active || !clean)
         {
             return;
         }
-        string key = !real
-            ? (!belowCalm ? "control_calm" : place == "inside" ? "control_inside" : place == "ship" ? "control_ship" : "control_outside")
-            : name;
+        string key = real || isTwin
+            ? name
+            : (!belowCalm ? "control_calm" : place == "inside" ? "control_inside" : place == "ship" ? "control_ship" : "control_outside");
         if (key.Length == 0)
         {
             return;
         }
-        if (!ReactionCounts.TryGetValue(key, out int[] r))
+        AccumulateReaction(ReactionCounts, ReactionExtras, key, place, directional, turned, lookedAround, stopped,
+            sprinted, scanned, away, toward, turnTime, wasMoving, wasSprinting,
+            used, rotDeltaPeak, angleDelta);
+        if (!real && !isTwin)
+        {
+            string gaitKey = gait.Length > 0 ? gait : "still";
+            AccumulateReaction(GaitCtrlCounts, GaitCtrlExtras, gaitKey, place, directional, turned, lookedAround, stopped,
+                sprinted, scanned, away, toward, turnTime, wasMoving, wasSprinting,
+                used, rotDeltaPeak, angleDelta);
+        }
+    }
+
+    private static void AccumulateReaction(Dictionary<string, int[]> counts, Dictionary<string, ReactionExtra> extras,
+        string key, string place, bool directional, bool turned, bool lookedAround, bool stopped,
+        bool sprinted, bool scanned, bool away, bool toward, float turnTime,
+        bool wasMoving, bool wasSprinting, bool used, float rotDeltaPeak, float angleDelta)
+    {
+        if (!counts.TryGetValue(key, out int[] r))
         {
             r = new int[RSize];
-            ReactionCounts[key] = r;
+            counts[key] = r;
         }
         r[Probes]++;
         if (directional) r[Directional]++;
@@ -336,6 +592,27 @@ internal static class DayStats
         if (sprinted) r[Sprinted]++;
         if (scanned) r[Scanned]++;
         r[place == "inside" ? PlaceInside : place == "ship" ? PlaceShip : PlaceOutside]++;
+
+        if (!extras.TryGetValue(key, out ReactionExtra ex))
+        {
+            ex = new ReactionExtra();
+            extras[key] = ex;
+        }
+        if (wasMoving) ex.MovingN++;
+        if (!wasSprinting) ex.NotSprintingN++;
+        if (away) ex.Away++;
+        if (toward) ex.Toward++;
+        if (used) ex.Used++;
+        ex.RotDeltaSum += rotDeltaPeak;
+        if (directional)
+        {
+            ex.AngleDeltaSum += angleDelta;
+        }
+        if (directional && turned && turnTime >= 0f)
+        {
+            ex.TurnedWithTime++;
+            ex.TurnTimeSum += turnTime;
+        }
     }
 
     internal static void NoteLostTime(float minutesAfterLanding, float tripSeconds)
@@ -392,7 +669,7 @@ internal static class DayStats
     }
 
     // Reactions, opening the probe for a symptom that just played: the phantom sound's record to hand back when the
-    // probe closes (null for anything else). This pairs each sound with its own probe, whatever order probes close in.
+    // probe closes (null for anything else).
     internal static object? TakeSound(Symptom symptom)
     {
         if (symptom is not PhantomSoundSymptom)
@@ -444,291 +721,5 @@ internal static class DayStats
             Counts[key] = counts;
         }
         return counts;
-    }
-
-    private static void CountMonsters()
-    {
-        RoundManager roundManager = RoundManager.Instance;
-        if (roundManager == null || roundManager.SpawnedEnemies == null)
-        {
-            return;
-        }
-        foreach (EnemyAI enemy in roundManager.SpawnedEnemies)
-        {
-            if (enemy == null || !MonstersCounted.Add(enemy.GetInstanceID()) || Monsters.Count >= MaxMonsters)
-            {
-                continue;
-            }
-            string name = ContentInfo.Clean(enemy.enemyType != null ? enemy.enemyType.enemyName : null);
-            Monsters[name] = Monsters.TryGetValue(name, out var seen)
-                ? (seen.Count + 1, seen.Source)
-                : (1, ContentInfo.MonsterSource(enemy));
-        }
-    }
-
-    // ---- The packet ----
-
-    private static string Build(string ended, float fps, float fpsMin)
-    {
-        Json json = new Json();
-        json.Num("schema", SchemaVersion)
-            .Str("mod", Plugin.BuildVersion)
-            .Str("game", gameVersion)
-            .Str("session", SessionId)
-            .Num("day", day)
-            .Str("role", role)
-            .Num("players", SanityMeter.PlayersAtStart)
-            .Obj("moon", o => o.Str("name", moonName).Bool("vanilla", ContentInfo.IsVanillaMoon(moonName)).Str("source", moonSource))
-            .Obj("interior", o => o.Str("name", interiorName).Bool("vanilla", ContentInfo.IsVanillaInterior(interiorName)).Str("source", interiorSource))
-            .Obj("weather", o => o.Str("name", weatherName).Bool("vanilla", ContentInfo.IsVanillaWeather(weatherName)).Bool("known", Weather.IsKnown(weatherName)))
-            .Num("day_length", Round(dayLength, 2))
-            .Str("ended", earlyVote && ended == "left" ? "early_vote" : ended)
-            .Num("alive_s", (int)alive)
-            .Num("dead_s", (int)dead)
-            .Str("death", causeOfDeath.Length > 0 ? causeOfDeath : "none")
-            .Num("revives", revives)
-            .Num("teammates_alive_at_end", teammatesAlive)
-            .Obj("tiers_s", o => o.Num("calm", (int)TierSeconds[0]).Num("uneasy", (int)TierSeconds[1]).Num("disturbed", (int)TierSeconds[2]).Num("breaking", (int)TierSeconds[3]))
-            .Num("tier_changes", tierChanges)
-            .Num("min_sanity", (int)minSanity)
-            .Num("bounces", bounces)
-            .Obj("reliefs", o => { foreach (var r in Reliefs) o.Num(r.Key, r.Value); })
-            .Obj("time_s", o => o.Num("inside_alone", (int)insideAlone).Num("inside_company", (int)insideCompany)
-                .Num("outside_alone", (int)outsideAlone).Num("outside_company", (int)outsideCompany).Num("ship", (int)ship)
-                .Num("fear", (int)fear).Num("evening", (int)evening).Num("sprint", (int)sprint))
-            .Obj("trips", o => o.Num("count", Trips.Count).Num("longest_s", Trips.Count > 0 ? (int)Trips.Max() : 0)
-                .Num("median_s", Trips.Count > 0 ? (int)Trips.OrderBy(t => t).ElementAt(Trips.Count / 2) : 0))
-            .Obj("real", o => o.Num("fear_jumps", realFearJumps).Num("hits", hits).Num("damage", (int)damageTaken))
-            .Obj("loot", o => o.Num("delivered", delivered).Num("sanity", Round(lootSanity, 1)))
-            .Obj("symptoms", o =>
-            {
-                foreach (var c in Counts)
-                {
-                    int[] n = c.Value;
-                    o.Obj(c.Key, s => s.Num("drawn", n[Drawn]).Num("played", n[Played]).Num("held", n[Held])
-                        .Num("dropped", n[Dropped]).Num("failed", n[Failed]).Num("rejected", n[Rejected])
-                        .Num("played_uneasy", n[PlayedU]).Num("played_disturbed", n[PlayedD]).Num("played_breaking", n[PlayedB])
-                        .Num("played_inside", n[PlayedInside]).Num("played_outside", n[PlayedOutside]).Num("played_ship", n[PlayedShip]));
-                }
-            })
-            .Obj("reactions", o =>
-            {
-                foreach (var r in ReactionCounts)
-                {
-                    int[] n = r.Value;
-                    o.Obj(r.Key, s => s.Num("probes", n[Probes]).Num("directional", n[Directional]).Num("turned", n[Turned])
-                        .Num("looked_around", n[LookedAround]).Num("stopped", n[Stopped]).Num("sprinted", n[Sprinted])
-                        .Num("scanned", n[Scanned]).Num("inside", n[PlaceInside]).Num("outside", n[PlaceOutside]).Num("ship", n[PlaceShip]));
-                }
-            })
-            .Arr("sounds", Sounds, (s, a) => a.Str("monster", s.Monster).Str("source", s.Source).Str("place", s.Place)
-                .Str("ground", s.Ground).Str("origin", s.Origin).Num("pool", s.Pool).Num("jumpy", Round(s.Jumpy, 2))
-                .Num("turned", s.Turned).Num("stopped", s.Stopped))
-            .Arr("phantom_hits", Hits, (h, a) => a.Str("as", h.As).Num("damage", h.Damage))
-            .Num("apparatus_pulled_s", (int)powerOffAt)
-            .Arr("monsters", Monsters.ToList(), (m, a) => a.Str("name", m.Key).Num("count", m.Value.Count).Str("source", m.Value.Source))
-            .Obj("lost_time", o => o.Bool("fired", lostTimeFired).Num("min_after_landing", Round(lostTimeMinutes, 1)).Num("trip_s", (int)lostTimeTrip))
-            .Obj("could_play_s", o => { foreach (var e in Eligibility) o.Obj(e.Key, s => s.Num("seconds", e.Value.Seconds).Str("main_blocker", e.Value.Blocker)); })
-            .Str("mood", moodName)
-            .Num("echoes", echoes)
-            .Obj("debug", o => o.Bool("keys", Plugin.DebugKeys.Value).Bool("readout", Plugin.ShowReadout.Value)
-                .Bool("presence_marker", Plugin.ShowPresence.Value).Num("forced_plays", forcedPlays).Num("debug_actions", debugEvents))
-            .Obj("settings", o => o.Num("drain", Round(Plugin.DrainMultiplier.Value, 2)).Num("recovery", Round(Plugin.RecoveryMultiplier.Value, 2))
-                .Num("frequency", Round(Plugin.ScareFrequency != null ? Plugin.ScareFrequency.Value : 1f, 2))
-                .Num("loudness", Round(PhantomAudio.Loudness != null ? PhantomAudio.Loudness.Value : 1f, 2))
-                .Str("symptoms_off", string.Join(" ", SanityDirector.Symptoms.Where(s => !s.Enabled).Select(s => s.ConfigKey))))
-            .Obj("mods", o => { foreach (string mod in Telemetry.WatchedModsFound()) o.Bool(mod, true); })
-            .Obj("errors", o => { foreach (var e in Errors) o.Num(e.Key, e.Value); })
-            .Obj("fps", o => o.Num("avg", (int)fps).Num("min", (int)fpsMin));
-        return json.ToString();
-    }
-
-    // ---- Helpers ----
-
-    // The floor right under you, read now: the game's own surface value is only updated when you take a step (and
-    // keeps the last one on a floor with no surface tag), so it can still be the outside ground just after you walk in.
-    // Outside ground is "terrain"; a floor with no surface tag is "untagged".
-    private static string GroundName(PlayerControllerB player)
-    {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (startOfRound == null || startOfRound.footstepSurfaces == null || player.thisPlayerBody == null)
-        {
-            return ContentInfo.Unknown;
-        }
-        Ray down = new Ray(player.thisPlayerBody.position + Vector3.up, Vector3.down);
-        if (!Physics.Raycast(down, out RaycastHit hit, 6f, startOfRound.walkableSurfacesMask, QueryTriggerInteraction.Ignore))
-        {
-            return ContentInfo.Unknown;
-        }
-        if (hit.collider.GetComponent<Terrain>() != null)
-        {
-            return "terrain";
-        }
-        foreach (FootstepSurface surface in startOfRound.footstepSurfaces)
-        {
-            if (surface != null && hit.collider.CompareTag(surface.surfaceTag))
-            {
-                string tag = ContentInfo.Clean(surface.surfaceTag);
-                return tag.Equals("Untagged", StringComparison.OrdinalIgnoreCase) ? "untagged" : tag;
-            }
-        }
-        return "untagged";
-    }
-
-    private static string Role()
-    {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (startOfRound != null && startOfRound.connectedPlayersAmount == 0)
-        {
-            return "solo";
-        }
-        return startOfRound != null && startOfRound.IsServer ? "host" : "client";
-    }
-
-    private static string GameVersion()
-    {
-        GameNetworkManager networkManager = GameNetworkManager.Instance;
-        return networkManager != null ? networkManager.gameVersionNum.ToString(CultureInfo.InvariantCulture) : ContentInfo.Unknown;
-    }
-
-    private static int TeammatesAlive()
-    {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        PlayerControllerB? local = PlayerUtil.LocalPlayer();
-        if (startOfRound == null || startOfRound.allPlayerScripts == null || local == null)
-        {
-            return -1;
-        }
-        return startOfRound.allPlayerScripts.Count(p => p != null && p != local
-            && p.isPlayerControlled && !p.isPlayerDead);
-    }
-
-    // Vanilla content is always "vanilla" (LethalLevelLoader names the game itself as its source too).
-    private static string Source(string found, bool vanilla) => vanilla ? "vanilla" : found.Length > 0 ? found : ContentInfo.Unknown;
-
-    // Re-reads the day's context (see the fields). A value that can't be read right now keeps the last one read.
-    private static void ReadContext()
-    {
-        StartOfRound startOfRound = StartOfRound.Instance;
-        if (startOfRound == null)
-        {
-            return;
-        }
-        moonName = Known(ContentInfo.Clean(startOfRound.currentLevel != null ? startOfRound.currentLevel.PlanetName : null), moonName);
-        moonSource = Source(ContentInfo.MoonSource(), ContentInfo.IsVanillaMoon(moonName));
-        interiorName = Known(ContentInfo.Clean(Telemetry.CurrentInterior), interiorName);
-        interiorSource = Source(ContentInfo.InteriorSource(), ContentInfo.IsVanillaInterior(interiorName));
-        weatherName = Known(ContentInfo.Clean(Weather.Name), weatherName);
-        moodName = Known(ContentInfo.Clean(DayMood.Name), moodName);
-        role = Role();
-        gameVersion = Known(GameVersion(), gameVersion);
-        if (DayLength.Measured)
-        {
-            dayLength = DayLength.Factor;
-        }
-        TimeOfDay timeOfDay = TimeOfDay.Instance;
-        earlyVote = timeOfDay != null && timeOfDay.shipLeaveAutomaticallyTime < 0.99f;
-        teammatesAlive = TeammatesAlive();
-    }
-
-    private static string Known(string value, string previous) => value != ContentInfo.Unknown ? value : previous;
-
-    private static float Round(float value, int digits) => (float)Math.Round(value, digits);
-
-    private static void Add(Dictionary<string, int> counts, string key)
-    {
-        counts[key] = counts.TryGetValue(key, out int n) ? n + 1 : 1;
-    }
-
-    // Stats must never get in the way: the first error is logged once, then they quietly carry on.
-    private static void Guard(Action action)
-    {
-        try
-        {
-            action();
-        }
-        catch (Exception e)
-        {
-            WarnOnce(e);
-        }
-    }
-
-    private static void WarnOnce(Exception e)
-    {
-        if (!warned)
-        {
-            warned = true;
-            Plugin.Log.LogWarning($"Stats: skipped a part ({e.GetType().Name}: {e.Message}).");
-        }
-    }
-
-    // A tiny JSON writer: numbers, strings, booleans, nested objects and arrays. Enough for the packet.
-    private sealed class Json
-    {
-        private readonly StringBuilder text = new StringBuilder("{");
-        private bool first = true;
-
-        internal Json Num(string key, float value) => Raw(key, float.IsNaN(value) || float.IsInfinity(value) ? "-1" : value.ToString("0.##", CultureInfo.InvariantCulture));
-
-        internal Json Str(string key, string value) => Raw(key, Quote(value));
-
-        internal Json Bool(string key, bool value) => Raw(key, value ? "true" : "false");
-
-        // A part that fails keeps what it had written so far (Raw only ever writes whole pairs), and the rest goes on.
-        internal Json Obj(string key, Action<Json> fill)
-        {
-            Json inner = new Json();
-            Safely(() => fill(inner));
-            return Raw(key, inner.ToString());
-        }
-
-        internal Json Arr<T>(string key, IEnumerable<T> items, Action<T, Json> fill)
-        {
-            StringBuilder list = new StringBuilder("[");
-            bool firstItem = true;
-            Safely(() =>
-            {
-                foreach (T item in items)
-                {
-                    Json inner = new Json();
-                    fill(item, inner);
-                    list.Append(firstItem ? "" : ",").Append(inner);
-                    firstItem = false;
-                }
-            });
-            return Raw(key, list.Append(']').ToString());
-        }
-
-        private static void Safely(Action action) => Guard(action);
-
-        public override string ToString() => text.ToString() + "}";
-
-        private Json Raw(string key, string value)
-        {
-            text.Append(first ? "" : ",").Append(Quote(key)).Append(':').Append(value);
-            first = false;
-            return this;
-        }
-
-        private static string Quote(string value)
-        {
-            StringBuilder quoted = new StringBuilder("\"");
-            foreach (char c in value)
-            {
-                if (c == '"' || c == '\\')
-                {
-                    quoted.Append('\\').Append(c);
-                }
-                else if (c < ' ')
-                {
-                    quoted.Append(' ');
-                }
-                else
-                {
-                    quoted.Append(c);
-                }
-            }
-            return quoted.Append('"').ToString();
-        }
     }
 }

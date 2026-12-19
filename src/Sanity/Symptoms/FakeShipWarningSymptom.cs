@@ -41,6 +41,7 @@ internal sealed class FakeShipWarningSymptom : Symptom
     private static float secondsWithoutContact;
     private static float contactCheckTimer;
     private static bool lastHadContact;
+    private static bool lastRealWarningShown;
     private static readonly List<string> ActiveTexts = new List<string>();
 
     internal FakeShipWarningSymptom()
@@ -61,6 +62,8 @@ internal sealed class FakeShipWarningSymptom : Symptom
     internal override float BaseWeight => 0.45f;
 
     internal override float RecoverySeconds => 600f;
+
+    internal override float MaxActiveSeconds => 110f;
 
     internal override string RunningState(PlayerControllerB player)
     {
@@ -119,6 +122,13 @@ internal sealed class FakeShipWarningSymptom : Symptom
                 secondsWithoutContact = lastHadContact ? 0f : secondsWithoutContact + elapsed;
             }
         }
+
+        bool realWarningNow = RealWarningShown(timeOfDay, startOfRound);
+        if (realWarningNow && !lastRealWarningShown && !showing)
+        {
+            Reactions.OnVanillaTwin("twin_ship_warn", player);
+        }
+        lastRealWarningShown = realWarningNow;
 
         if (!showing)
         {
@@ -324,8 +334,10 @@ internal sealed class FakeShipWarningSymptom : Symptom
             usedToday = true;
         }
         LastSource = null;
+        LastSubtype = chosen == VariantMidnight ? "midnight" : "early_vote";
 
         hud.ReadDialogue(segments);
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Hud | SymptomTracker.OutputFlag.Audio);
         if (hud.shipLeavingEarlyIcon != null)
         {
             hud.shipLeavingEarlyIcon.enabled = true;
@@ -351,6 +363,7 @@ internal sealed class FakeShipWarningSymptom : Symptom
         secondsWithoutContact = 0f;
         contactCheckTimer = 0f;
         lastHadContact = false;
+        lastRealWarningShown = false;
         ActiveTexts.Clear();
     }
 
@@ -473,12 +486,36 @@ internal sealed class FakeShipWarningSymptom : Symptom
 
         ActiveTexts.Clear();
         SpectatorSync.SendFakeShipWarningEnd();
+        if (instance != null)
+        {
+            SymptomTracker.EndReason endReason = why == "died" ? SymptomTracker.EndReason.InterruptedDeath
+                : why == "day ended" ? SymptomTracker.EndReason.Teardown
+                : why == "real ship warning" ? SymptomTracker.EndReason.InterruptedRealEvent
+                : why == "timeout" ? SymptomTracker.EndReason.Timeout
+                : why == "stepped onto ship" ? SymptomTracker.EndReason.InterruptedShip
+                : why == "stepped outside" ? SymptomTracker.EndReason.InterruptedArea
+                : why == "teammate contact" ? SymptomTracker.EndReason.InterruptedRealEvent
+                : SymptomTracker.EndReason.Completed;
+            SymptomTracker.End(instance, endReason);
+        }
         string kind = variant == VariantMidnight ? "midnight" : "early_vote";
+        string shortWhy = why.Contains("outside") ? "exited"
+            : why.Contains("contact") ? "contact"
+            : why.Contains("ship") && why.Contains("stepped") ? "ship"
+            : why.Contains("real") ? "real_warning"
+            : why.Contains("timeout") ? "timeout"
+            : why.Contains("died") ? "died"
+            : "ended";
+        DayStats.NoteEventOutcome("FakeShipWarning", shortWhy);
         Telemetry.Event("FAKE_SHIP_WARNING_END", lasted, Invariant($"{kind} cleared ({why}) after {lasted:F1}s"));
     }
 
     private static bool CanFireMidnight(PlayerControllerB player, TimeOfDay timeOfDay)
     {
+        if (!DayLength.Measured)
+        {
+            return false;
+        }
         return player.isInsideFactory
             && SanityMeter.CurrentInsideTripSeconds >= MinInsideSeconds
             && timeOfDay.normalizedTimeOfDay <= MaxMidnightDayFraction

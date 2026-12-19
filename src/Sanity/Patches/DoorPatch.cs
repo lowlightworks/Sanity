@@ -75,6 +75,15 @@ internal static class DoorPatch
         try
         {
             __state = FakeLockedDoorSymptom.BeginLockedLook(__instance);
+            if (!__state && __instance.isLocked)
+            {
+                PlayerControllerB? local = PlayerUtil.LocalPlayer();
+                if (local != null && !local.isPlayerDead && local.hoveringOverTrigger != null
+                    && (local.hoveringOverTrigger == __instance.doorTrigger || local.hoveringOverTrigger == __instance.doorTriggerB))
+                {
+                    Reactions.OnVanillaTwin("twin_locked_door", local);
+                }
+            }
         }
         catch (Exception e)
         {
@@ -88,7 +97,14 @@ internal static class DoorPatch
     {
         if (__state)
         {
-            FakeLockedDoorSymptom.EndLockedLook(__instance);
+            try
+            {
+                FakeLockedDoorSymptom.EndLockedLook(__instance);
+            }
+            catch (Exception e)
+            {
+                Safety.Report("the door look finalizer", e);
+            }
         }
     }
 
@@ -115,7 +131,14 @@ internal static class DoorPatch
     {
         if (__state)
         {
-            FakeLockedDoorSymptom.EndLockedLook(__instance);
+            try
+            {
+                FakeLockedDoorSymptom.EndLockedLook(__instance);
+            }
+            catch (Exception e)
+            {
+                Safety.Report("the door hold finalizer", e);
+            }
         }
     }
 
@@ -142,7 +165,14 @@ internal static class DoorPatch
     {
         if (__state != null)
         {
-            FakeLockedDoorSymptom.EndLockedLook(__state);
+            try
+            {
+                FakeLockedDoorSymptom.EndLockedLook(__state);
+            }
+            catch (Exception e)
+            {
+                Safety.Report("the door touch finalizer", e);
+            }
         }
     }
 

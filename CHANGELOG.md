@@ -3,6 +3,19 @@
 The full technical breakdown of every version lives in the
 [detailed changelog](https://github.com/lowlightworks/Sanity/blob/main/docs/CHANGELOG-detailed.md) (heavy spoilers).
 
+## 0.2.2 (2026-12-19)
+
+Reliability, balance, and multiplayer polish pass ahead of the next major update.
+
+### Fixed
+- Fixed a few scares behaving awkwardly on modded moons with unusual day timers.
+- Fixed a multiplayer cleanup bug that could build up across multiple rounds.
+- Improved anonymous stats delivery reliability, including when joining lobbies straight through a Steam invite.
+
+### Changed
+- Tuned indoor/outdoor pacing, modded-moon behavior, and overall scare reliability across both solo and larger lobbies.
+- General audio, reaction, and edge-case polish.
+
 ## 0.2.1 (2026-12-18)
 
 Quick hotfix after 0.2.0 to smooth out a few rough edges.

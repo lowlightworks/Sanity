@@ -65,7 +65,8 @@ internal sealed class PhantomAudio : MonoBehaviour
 
     // positions: one per repeat (all the same point, unless the sound is approaching).
     internal static bool Play(PlayerControllerB player, MonsterSound sound, AudioClip[] clips,
-                              AudioSource? template, Vector3[] positions)
+                              AudioSource? template, Vector3[] positions,
+                              System.Action<SymptomTracker.EndReason>? onEnd = null)
     {
         if (instance == null || IsPlaying || clips.Length == 0 || positions.Length == 0)
         {
@@ -73,7 +74,8 @@ internal sealed class PhantomAudio : MonoBehaviour
         }
 
         IsPlaying = true;
-        instance.StartCoroutine(PlayMonster(player, sound, clips, template, positions));
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Audio);
+        instance.StartCoroutine(PlayMonster(player, sound, clips, template, positions, onEnd));
         return true;
     }
 
@@ -86,6 +88,7 @@ internal sealed class PhantomAudio : MonoBehaviour
         GameObject host = new GameObject(name);
         host.transform.position = position;
         AudioSource source = host.AddComponent<AudioSource>();
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Audio);
         CopySettings(template, source);
         if (louder)
         {
@@ -107,10 +110,12 @@ internal sealed class PhantomAudio : MonoBehaviour
     }
 
     private static IEnumerator PlayMonster(PlayerControllerB player, MonsterSound sound, AudioClip[] clips,
-                                           AudioSource? template, Vector3[] positions)
+                                           AudioSource? template, Vector3[] positions,
+                                           System.Action<SymptomTracker.EndReason>? onEnd)
     {
         GameObject? host = null;
         float started = Time.time;
+        SymptomTracker.EndReason endReason = SymptomTracker.EndReason.Completed;
         try
         {
             AudioSource source = CreateSource("Sanity.PhantomSound", template, positions[0]);
@@ -119,7 +124,7 @@ internal sealed class PhantomAudio : MonoBehaviour
             AudioClip? lastClip = null;
             for (int i = 0; i < positions.Length; i++)
             {
-                if (Gone(player))
+                if (TryGoneReason(player, out endReason))
                 {
                     yield break;
                 }
@@ -147,7 +152,7 @@ internal sealed class PhantomAudio : MonoBehaviour
                     for (float t = 0f; t < gap; t += Time.deltaTime)
                     {
                         yield return null;
-                        if (Gone(player))
+                        if (TryGoneReason(player, out endReason))
                         {
                             yield break;
                         }
@@ -160,7 +165,7 @@ internal sealed class PhantomAudio : MonoBehaviour
             for (float t = 0f; t < tail; t += Time.deltaTime)
             {
                 yield return null;
-                if (Gone(player))
+                if (TryGoneReason(player, out endReason))
                 {
                     yield break;
                 }
@@ -173,6 +178,7 @@ internal sealed class PhantomAudio : MonoBehaviour
                 Destroy(host);
             }
             IsPlaying = false;
+            onEnd?.Invoke(endReason);
 
             // How long it really ran (clips, repeats, gaps), to judge long sounds like breathing.
             float lasted = Time.time - started;
@@ -183,11 +189,26 @@ internal sealed class PhantomAudio : MonoBehaviour
     // Stop a sound (destroying its source cuts it off) once the player died, left the moon, or the ship is taking off.
     // Checked every frame, not just between repeats: one breathing clip is ~20 s. The ship taking off counts as gone,
     // or a sound started in the ship would play on into orbit.
-    private static bool Gone(PlayerControllerB? player)
+    private static bool TryGoneReason(PlayerControllerB? player, out SymptomTracker.EndReason reason)
     {
+        if (player == null || player.isPlayerDead)
+        {
+            reason = SymptomTracker.EndReason.InterruptedDeath;
+            return true;
+        }
+        if (!SanityMeter.OnMoon)
+        {
+            reason = SymptomTracker.EndReason.Teardown;
+            return true;
+        }
         StartOfRound? startOfRound = StartOfRound.Instance;
-        return player == null || player.isPlayerDead || !SanityMeter.OnMoon
-               || (startOfRound != null && startOfRound.shipIsLeaving);
+        if (startOfRound != null && startOfRound.shipIsLeaving)
+        {
+            reason = SymptomTracker.EndReason.InterruptedShip;
+            return true;
+        }
+        reason = SymptomTracker.EndReason.Completed;
+        return false;
     }
 
     // The same formula the game's OccludeAudio uses: muffled if a wall is between the sound and the listener.

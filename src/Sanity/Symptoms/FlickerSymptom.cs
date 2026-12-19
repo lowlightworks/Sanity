@@ -28,6 +28,7 @@ internal sealed class FlickerSymptom : Symptom
     private const float BreakerSearchSeconds = 5f;
     private static BreakerBox? breakerBox;
     private static float nextBreakerSearch;
+    private static bool reportedLightsThisMoon;
 
     internal override string Name => "Flicker";
 
@@ -40,6 +41,16 @@ internal sealed class FlickerSymptom : Symptom
     internal override float BaseWeight => 0.9f;
 
     internal override float RecoverySeconds => 100f;
+
+    internal override bool InstantEffect => true;
+
+    internal override float MaxActiveSeconds => 5f;
+
+    internal override void ResetDay()
+    {
+        reportedLightsThisMoon = false;
+        breakerBox = null;
+    }
 
     // Needs: inside the facility, power on, and a powered light visible or right overhead right now.
     internal override string CantPlayReason(PlayerControllerB player)
@@ -60,7 +71,17 @@ internal sealed class FlickerSymptom : Symptom
         }
         if (roundManager.allPoweredLights == null || roundManager.allPoweredLights.Count == 0)
         {
-            return "no light: none in this interior";
+            if (!reportedLightsThisMoon && roundManager.allPoweredLights != null)
+            {
+                reportedLightsThisMoon = true;
+                DayStats.NoteInteriorLights(0);
+            }
+            return "no interior lights";
+        }
+        if (!reportedLightsThisMoon)
+        {
+            reportedLightsThisMoon = true;
+            DayStats.NoteInteriorLights(roundManager.allPoweredLights.Count);
         }
         if (NearestVisibleLight(player, roundManager, out string lightReason) < 0f)
         {
@@ -84,6 +105,8 @@ internal sealed class FlickerSymptom : Symptom
             return false;
         }
         Flick(tier, roundManager, distance, standingIn);
+        LastSubtype = tier == SanityTier.Breaking ? "bulb+cutout" : tier >= SanityTier.Disturbed ? "bulb+flash" : "bulb";
+        LastDistance = distance;
         return true;
     }
 
@@ -104,6 +127,7 @@ internal sealed class FlickerSymptom : Symptom
         bool flashlights = tier >= SanityTier.Disturbed;
         bool disable = tier == SanityTier.Breaking;
         roundManager.FlickerLights(flashlights, disable);
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Visual);
         SpectatorSync.SendFlicker(flashlights, disable);
         Telemetry.Event("FLICKER", distance, Invariant($"chained, {(standingIn ? "standing in" : "looking at")} a light {distance:F1}m away"));
         return "";
@@ -115,6 +139,7 @@ internal sealed class FlickerSymptom : Symptom
         bool flickerFlashlights = tier >= SanityTier.Disturbed;
         bool disableFlashlights = tier == SanityTier.Breaking;
         roundManager.FlickerLights(flickerFlashlights, disableFlashlights);
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Visual);
         SpectatorSync.SendFlicker(flickerFlashlights, disableFlashlights);
         Telemetry.Event("FLICKER", light, Invariant($"{(standingIn ? "standing in" : "looking at")} a light {light:F1}m away"));
     }

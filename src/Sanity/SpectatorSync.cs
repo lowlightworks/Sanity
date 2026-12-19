@@ -70,6 +70,10 @@ internal static partial class SpectatorSync
 
     internal static float LostTimeOffset { get; private set; }
 
+    internal static bool IsCleanForTeardown =>
+        ActiveAudio.Count == 0 && HiddenItems.Count == 0 && SpectatedWalkies.Count == 0
+        && !lostTimeActive && !fakeWarningActive && LostTimeOffset == 0f;
+
     internal static bool IsCleanupKind(byte[] body)
     {
         if (body == null || body.Length == 0)
@@ -194,6 +198,7 @@ internal static partial class SpectatorSync
                 {
                     return;
                 }
+                DayStats.NoteSpectateRecv(kind.ToString());
                 HideItem(netId);
                 return;
             }
@@ -234,6 +239,7 @@ internal static partial class SpectatorSync
                 return;
             }
 
+            DayStats.NoteSpectateRecv(kind.ToString());
             switch (kind)
             {
                 case Kind.MonsterSound:
@@ -353,6 +359,14 @@ internal static partial class SpectatorSync
         byte[]? payload = Encode(write);
         if (payload != null)
         {
+            if (payload.Length > 0)
+            {
+                SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Net);
+                if (!alwaysIfConnected && !IsCleanupKind(payload))
+                {
+                    DayStats.NoteSpectateSent(((Kind)payload[0]).ToString());
+                }
+            }
             SanityNet.SendSpectate(payload, alwaysIfConnected);
         }
     }

@@ -70,6 +70,8 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
 
     internal override float RecoverySeconds => 600f;
 
+    internal override float MaxActiveSeconds => 30f;
+
     internal override string Waits => Invariant($"you leaving the facility after {MinInsideSeconds / 60f:0.#} min inside");
 
     protected override bool Showing => lying;
@@ -79,9 +81,12 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         ? Mathf.Max(MinShortDayInsideSeconds, BaseInsideSeconds * DayLength.Factor)
         : BaseInsideSeconds;
 
-    // Real seconds after landing before it can fire today (scales with day length, capped at 10 real minutes).
+    // Real seconds after landing before it can fire today (scales with day length, capped at 10 real minutes, or 7.5 min on >1.3x days).
+    private static float MaxAfterLandingSeconds =>
+        DayLength.Measured && DayLength.Factor > 1.3f ? 450f : MaxMinutesAfterLanding * 60f;
+
     private static float EarliestSeconds => Mathf.Min(
-        MaxMinutesAfterLanding * 60f,
+        MaxAfterLandingSeconds,
         MinMinutesAfterLanding * 60f * (DayLength.Measured ? DayLength.Factor : 1f));
 
     private static float SinceLanding => Time.time - landedAt;
@@ -106,7 +111,7 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
     protected override string CantTriggerReason(PlayerControllerB player)
     {
         TimeOfDay timeOfDay = TimeOfDay.Instance;
-        if (timeOfDay == null || timeOfDay.currentLevel == null || !timeOfDay.currentLevel.planetHasTime)
+        if (timeOfDay == null || timeOfDay.currentLevel == null || !timeOfDay.currentLevel.planetHasTime || !DayLength.Measured)
         {
             return "no clock";
         }
@@ -216,7 +221,7 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
 
         TimeOfDay timeOfDay = TimeOfDay.Instance;
         if (usedToday || lying || timeOfDay == null || timeOfDay.currentLevel == null || !timeOfDay.currentLevel.planetHasTime
-            || !CanAttempt(player))
+            || !DayLength.Measured || !CanAttempt(player))
         {
             return;
         }
@@ -246,6 +251,7 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         lying = true;
         usedToday = true;
         lieStarted = Time.time;
+        SymptomTracker.NoteOutput(SymptomTracker.OutputFlag.Hud | SymptomTracker.OutputFlag.Visual);
         timeOfDay.RefreshClockUI();   // the clock and its icon show the lie at once
         float shownFraction = Mathf.Clamp(timeOfDay.normalizedTimeOfDay + lieOffset, 0f, 0.99f);
         if (timeOfDay.sunAnimator != null)
@@ -257,6 +263,7 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
 
         Telemetry.Event("LOST_TIME", shownHour - hourNow, Invariant(
             $"real {Clock(hourNow)} shown {Clock(shownHour)} (+{shownHour - hourNow:F1} h) after {exitVisitSeconds:F0} s inside, {SinceLanding / 60f:F1} min after landing"));
+        LastSubtype = Invariant($"trip{(int)Mathf.Round(exitVisitSeconds)}s");
         DayStats.NoteLostTime(SinceLanding / 60f, exitVisitSeconds);
         CommitMoment(player);
     }
@@ -266,12 +273,28 @@ internal sealed class LostTimeSymptom : OpportunitySymptom
         lying = false;
         ShownOffset = 0f;
         SpectatorSync.SendLostTimeEnd();
+        if (instance != null)
+        {
+            SymptomTracker.EndReason endReason = ended == "died" ? SymptomTracker.EndReason.InterruptedDeath
+                : ended == "left the moon" ? SymptomTracker.EndReason.Teardown
+                : ended.Contains("inside") ? SymptomTracker.EndReason.InterruptedArea
+                : ended.Contains("leaving") ? SymptomTracker.EndReason.InterruptedShip
+                : ended == "finished" ? SymptomTracker.EndReason.Completed
+                : SymptomTracker.EndReason.Teardown;
+            SymptomTracker.End(instance, endReason);
+        }
         TimeOfDay timeOfDay = TimeOfDay.Instance;
         if (timeOfDay != null && HUDManager.Instance != null)
         {
             timeOfDay.RefreshClockUI();   // the real time and icon (the sky follows on the game's next frame)
         }
         float lasted = Time.time - lieStarted;
+        string shortOut = ended == "finished" ? "slid_back"
+            : ended.Contains("inside") ? "went_inside"
+            : ended.Contains("leaving") ? "ship_leaving"
+            : ended == "died" ? "died"
+            : "ended";
+        DayStats.NoteEventOutcome("LostTime", shortOut);
         Telemetry.Event("LOST_TIME_END", lasted, Invariant($"{ended} after {lasted:F1}s"));
     }
 

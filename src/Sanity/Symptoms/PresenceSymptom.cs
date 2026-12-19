@@ -113,6 +113,7 @@ internal sealed partial class PresenceSymptom : Symptom
     private static float flankSide = 1f;
     private static Vector3 goalPoint;
     private static bool hasGoal;
+    private static string withdrawReason = "";
 
     // Navigation & footsteps.
     private static readonly NavMeshPath Path = new NavMeshPath();
@@ -183,7 +184,11 @@ internal sealed partial class PresenceSymptom : Symptom
 
     internal override float RecoverySeconds => 240f;
 
+    internal override float MaxActiveSeconds => 45f;
+
     internal static bool Active => active;
+
+    internal static Vector3 CurrentPosition => position;
 
     internal static float DistanceTo(Vector3 point) => Vector3.Distance(point, position);
 
@@ -205,6 +210,10 @@ internal sealed partial class PresenceSymptom : Symptom
         if (Time.time - endedAt < CooldownSeconds)
         {
             return Invariant($"cooldown: {CooldownSeconds - (Time.time - endedAt):F0} s left");
+        }
+        if (!player.isInsideFactory)
+        {
+            return "not inside";
         }
         if (player.isInHangarShipRoom)
         {
@@ -265,6 +274,7 @@ internal sealed partial class PresenceSymptom : Symptom
         pauseUntil = 0f;
         flankSide = Random.value < 0.5f ? 1f : -1f;
         hasGoal = false;
+        withdrawReason = "";
 
         corners = System.Array.Empty<Vector3>();
         corner = 0;
@@ -298,6 +308,7 @@ internal sealed partial class PresenceSymptom : Symptom
         AudioSource? feetTemplate = PhantomStepsSymptom.FootstepTemplate(player, startOfRound);
         feet = PhantomAudio.CreateSource("Sanity.Presence", feetTemplate, position);
         LastSource = position;
+        LastSubtype = personality.ToString().ToLowerInvariant();
 
         int id = episodeId;
         if (!PhantomAudio.Run(OpeningBeatCoroutine(player, id)))
@@ -770,6 +781,11 @@ internal sealed partial class PresenceSymptom : Symptom
             {
                 yield break;
             }
+            if (player == null || player.isPlayerDead || !SanityMeter.OnMoon || !Plugin.ModEnabled.Value)
+            {
+                End("aborted climax");
+                yield break;
+            }
         }
 
         Note(hitLanded ? "climax: flicker+sprint+hit+dread" : "climax: flicker+sprint+shove+dread");
@@ -810,6 +826,7 @@ internal sealed partial class PresenceSymptom : Symptom
             return;
         }
         state = State.Withdraw;
+        withdrawReason = why;
         endsAt = Time.time;
         hasGoal = false;
         Note("withdraw (" + why + ")");
@@ -854,7 +871,23 @@ internal sealed partial class PresenceSymptom : Symptom
         if (instance != null)
         {
             instance.SecondsSincePlayed = 0f;
+            SymptomTracker.EndReason endReason = why.Contains("died") ? SymptomTracker.EndReason.InterruptedDeath
+                : why.Contains("area") ? SymptomTracker.EndReason.InterruptedArea
+                : why.Contains("ship") ? SymptomTracker.EndReason.InterruptedShip
+                : why.Contains("spotted") ? SymptomTracker.EndReason.PlayerLooked
+                : why == "climax" || why == "withdrew" ? SymptomTracker.EndReason.Completed
+                : SymptomTracker.EndReason.Teardown;
+            SymptomTracker.End(instance, endReason);
         }
+        string shortOut = why == "climax" ? (LastNotes.Contains("hit+dread") ? "climax_hit" : "climax_shove")
+            : why.Contains("climax") ? "climax_abort"
+            : why.Contains("spotted") ? "spotted"
+            : why == "withdrew" ? (withdrawReason.Contains("company") ? "company" : withdrawReason.Contains("retreat") ? "retreated" : "timeout")
+            : why.Contains("died") ? "died"
+            : why.Contains("area") ? "area"
+            : why.Contains("ship") ? "ship"
+            : "ended";
+        DayStats.NoteEventOutcome("Presence", Invariant($"{shortOut}:t{turnRetreats}:d{(int)(Time.time - startedAt)}"));
         Telemetry.Event("PRESENCE_END", Time.time - startedAt, Invariant($"{why} after {Time.time - startedAt:F1}s, turns={turnRetreats}"));
     }
 

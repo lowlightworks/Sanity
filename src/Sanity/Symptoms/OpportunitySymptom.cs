@@ -94,9 +94,9 @@ internal abstract class OpportunitySymptom : Symptom
         return SanityDirector.CanAttemptOpportunity(this, player);
     }
 
-    protected bool RollMoment()
+    protected bool RollMoment(bool isStaging = false)
     {
-        return SanityDirector.RollOpportunity(this, OpportunityChance, UsesPacingRoll);
+        return SanityDirector.RollOpportunity(this, OpportunityChance, UsesPacingRoll, isStaging);
     }
 
     protected void CommitMoment(PlayerControllerB player, string extra = "")

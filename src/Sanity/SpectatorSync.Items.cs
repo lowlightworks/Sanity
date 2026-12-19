@@ -5,6 +5,10 @@ namespace Sanity;
 
 internal static partial class SpectatorSync
 {
+    private static readonly List<Renderer> ScratchRenderers = new List<Renderer>(16);
+    private static readonly List<Light> ScratchLights = new List<Light>(8);
+    private static readonly List<AudioSource> ScratchSources = new List<AudioSource>(8);
+
     // Spectator item hiding (visual + audio + scan node only; never colliders).
 
     private static void HideItem(ulong netId)
@@ -31,30 +35,41 @@ internal static partial class SpectatorSync
 
     private static void HideItemParts(GrabbableObject item, HiddenItemState state)
     {
-        foreach (Renderer renderer in item.GetComponentsInChildren<Renderer>())
+        item.GetComponentsInChildren(ScratchRenderers);
+        for (int i = 0; i < ScratchRenderers.Count; i++)
         {
+            Renderer renderer = ScratchRenderers[i];
             if (renderer.enabled && !state.Renderers.Contains(renderer))
             {
                 renderer.enabled = false;
                 state.Renderers.Add(renderer);
             }
         }
-        foreach (Light light in item.GetComponentsInChildren<Light>())
+        ScratchRenderers.Clear();
+
+        item.GetComponentsInChildren(ScratchLights);
+        for (int i = 0; i < ScratchLights.Count; i++)
         {
+            Light light = ScratchLights[i];
             if (light.enabled && !state.Lights.Contains(light))
             {
                 light.enabled = false;
                 state.Lights.Add(light);
             }
         }
-        foreach (AudioSource source in item.GetComponentsInChildren<AudioSource>())
+        ScratchLights.Clear();
+
+        item.GetComponentsInChildren(ScratchSources);
+        for (int i = 0; i < ScratchSources.Count; i++)
         {
+            AudioSource source = ScratchSources[i];
             if (!source.mute && !state.Muted.Contains(source))
             {
                 source.mute = true;
                 state.Muted.Add(source);
             }
         }
+        ScratchSources.Clear();
     }
 
     private static void MaintainHiddenItems()
